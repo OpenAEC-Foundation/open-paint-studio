@@ -2,3 +2,4 @@
 public/licenses/* -whitespace
 # The Blueprint copy is checked byte for byte against src/openaec/blueprint.lock.json; never convert line endings.
 src/openaec/** -text -whitespace
+*.sh text eol=lf
