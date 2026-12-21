@@ -435,5 +435,33 @@
       },
       "additionalProperties": false
     }
+  },
+  {
+    "name": "paint_exporteren",
+    "description": "Sla de tekening op in Docs. Zonder naam: een nieuwe versie van het open bestand, in zijn eigen formaat. Met naam: een nieuw bestand naast het open bestand, als PNG, JPEG, WebP, SVG of IFCX (het Paint-project); dat wordt het open bestand. Heeft iemand anders intussen een versie opgeslagen, dan komt er een kopie met een andere naam.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "naam": {
+          "description": "een nieuw bestand met deze naam; zonder naam een nieuwe versie van het open bestand",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "formaat": {
+          "description": "alleen met een naam; standaard png, ifcx is het Paint-project",
+          "type": "string",
+          "enum": [
+            "png",
+            "jpeg",
+            "webp",
+            "svg",
+            "ifcx"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "bevestigen": true
   }
 ]

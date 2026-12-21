@@ -44,6 +44,21 @@ function savedTheme(): Theme {
   return themes.some(([id]) => id === saved) ? saved as Theme : legacyThemes[saved] ?? 'light';
 }
 
+/** A document as a file: the exports, Docs and the assistant use the same bytes. */
+async function encodeDocument(doc: PaintDocument, format: DocsFormat | 'ifcxb'): Promise<Blob> {
+  if (format === 'ifcx' || format === 'ifcxb') {
+    const image = await renderDocument(doc);
+    return encodeRasterIfcx(rasterIfcx(doc.name, doc.width, doc.height, image.toDataURL('image/png')), format === 'ifcxb');
+  }
+  if (format === 'svg') {
+    let output = doc; const lastFill = doc.operations.findLastIndex(op => op.type === 'fill');
+    if (lastFill >= 0) { const prefix = await renderDocument({ ...doc, background: 'transparent', operations: doc.operations.slice(0, lastFill + 1) }); output = { ...doc, operations: [{ type: 'image', data: prefix.toDataURL('image/png'), sourceSize: { width: doc.width, height: doc.height } }, ...doc.operations.slice(lastFill + 1)] }; }
+    return new Blob([documentSvg(output)], { type: 'image/svg+xml' });
+  }
+  const image = await renderDocument(format === 'jpeg' ? { ...doc, background: doc.background === 'transparent' ? '#ffffff' : doc.background } : doc);
+  return new Promise<Blob>((resolve, reject) => image.toBlob(value => value ? resolve(value) : reject(new Error('Export failed')), `image/${format}`, .94));
+}
+
 export default function App() {
   const [doc, setDoc] = useState<PaintDocument>(() => newDocument());
   const [past, setPast] = useState<PaintDocument[]>([]), [future, setFuture] = useState<PaintDocument[]>([]);
@@ -93,8 +108,9 @@ export default function App() {
   }, [doc, future]);
   // The assistant of the site edits this document (siteAppTools.ts, browser build only). Its calls can follow each
   // other before React renders, so the host keeps the latest document and history in a ref.
-  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty });
-  live.current = { doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty };
+  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsHost, docsFile, docsDirty });
+  live.current = { doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsHost, docsFile, docsDirty };
+  const reportDocsSaveRef = useRef<(outcome: SaveOutcome, saved: PaintDocument, asNewFile: boolean) => void>(() => undefined);
   useEffect(() => {
     const host: PaintHost = {
       document: () => live.current.doc,
@@ -127,6 +143,23 @@ export default function App() {
       file() {
         const { docsFile: open, docsDirty: dirty } = live.current;
         return open && { naam: open.file.name, versie: open.file.version, alleenLezen: open.readOnly, nietOpgeslagen: dirty };
+      },
+      async exportToDocs({ naam, formaat }) {
+        const { docsHost: site, docsFile: open, doc: saving } = live.current;
+        if (!site) throw new Error('geen_docs: Paint is hier niet met Docs verbonden');
+        if (naam === undefined && !canSaveVersion(open)) {
+          // canSaveVersion narrows `open` to null here; read the reason from the live value.
+          const current = live.current.docsFile;
+          throw new Error(`opslaan_als_nodig: ${!current ? 'er is nog geen bestand' : current.readOnly ? 'het bestand is alleen-lezen' : 'Paint schrijft dit formaat niet'}; geef een naam`);
+        }
+        const encodeSaving = (format: DocsFormat) => encodeDocument(saving, format);
+        let outcome: SaveOutcome;
+        setBusy(true);
+        try { outcome = naam === undefined ? await saveVersion(site, open!, encodeSaving) : await saveAsInDocs(site, naam, formaat ?? 'png', encodeSaving); }
+        catch (error) { throw new Error(`docs_weigert: ${hostErrorMessage(error)}`); }
+        finally { setBusy(false); }
+        reportDocsSaveRef.current(outcome, saving, naam !== undefined);
+        return outcome.kind === 'download' ? { gedownload: outcome.name } : { naam: outcome.file.name, versie: outcome.file.version, kopie: outcome.copy };
       },
     };
     return installSiteAppTools(host);
@@ -211,26 +244,16 @@ export default function App() {
   }, [doc, transient, fail, displayScale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 5000); return () => clearTimeout(timer); }, [toast]);
 
-  /** The document as a file: the exports and Docs use the same bytes. */
-  const encode = useCallback(async (format: DocsFormat | 'ifcxb'): Promise<Blob> => {
-    if (format === 'ifcx' || format === 'ifcxb') {
-      const image = await renderDocument(doc);
-      return encodeRasterIfcx(rasterIfcx(doc.name, doc.width, doc.height, image.toDataURL('image/png')), format === 'ifcxb');
-    }
-    if (format === 'svg') {
-      let output = doc; const lastFill = doc.operations.findLastIndex(op => op.type === 'fill');
-      if (lastFill >= 0) { const prefix = await renderDocument({ ...doc, background: 'transparent', operations: doc.operations.slice(0, lastFill + 1) }); output = { ...doc, operations: [{ type: 'image', data: prefix.toDataURL('image/png'), sourceSize: { width: doc.width, height: doc.height } }, ...doc.operations.slice(lastFill + 1)] }; }
-      return new Blob([documentSvg(output)], { type: 'image/svg+xml' });
-    }
-    const image = await renderDocument(format === 'jpeg' ? { ...doc, background: doc.background === 'transparent' ? '#ffffff' : doc.background } : doc);
-    return new Promise<Blob>((resolve, reject) => image.toBlob(value => value ? resolve(value) : reject(new Error('Export failed')), `image/${format}`, .94));
-  }, [doc]);
+  const encode = useCallback((format: DocsFormat | 'ifcxb') => encodeDocument(doc, format), [doc]);
   const reportDocsSave = useCallback((outcome: SaveOutcome, saved: PaintDocument, asNewFile: boolean) => {
     if (outcome.kind === 'download') { notify(`${t('docsDownloaded')} ${outcome.name}`); return; }
-    setDocsFile({ file: outcome.file, readOnly: false }); setDocsSavedDoc(saved);
+    const open = { file: outcome.file, readOnly: false };
+    live.current = { ...live.current, docsFile: open };
+    setDocsFile(open); setDocsSavedDoc(saved);
     if (outcome.copy) notify(`${t('docsCopy')} ${outcome.file.name}`);
     else notify(asNewFile ? `${t('docsSavedAs')} ${outcome.file.name}` : t('docsSaved'));
   }, [notify, t]);
+  reportDocsSaveRef.current = reportDocsSave;
   const openSaveAs = useCallback(() => {
     setSaveAsName((docsFile?.file.name ?? doc.name).replace(/\.(png|jpe?g|webp|svg|ifcxb?)$/i, ''));
     setSaveAsFormat(formatOf(docsFile?.file.name ?? '') ?? 'png');

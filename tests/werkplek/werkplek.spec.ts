@@ -184,7 +184,7 @@ test('the assistant reads and drives Paint through window.__OPDS_APP__', async (
   const { app } = await startWith(page, { file: ['foto.png', 80, 64, '#2563eb'] });
   const definitions = await page.evaluate(() => window.werkplek.definitions());
   expect(definitions.map(d => d.name)).toEqual(await page.evaluate(() => window.werkplek.tools()));
-  expect(definitions.length).toBe(12);
+  expect(definitions.length).toBe(13);
   expect(definitions.filter(d => !d.bevestigen).map(d => d.name)).toEqual(['paint_stand', 'paint_lagen', 'paint_vastleggen']);
   const stand = await page.evaluate(() => window.werkplek.run('paint_stand')) as { breedte: number; bestand: object };
   expect(stand.breedte).toBe(80);
@@ -200,5 +200,43 @@ test('the assistant reads and drives Paint through window.__OPDS_APP__', async (
   // Ctrl+Z undoes the assistant's crop like a hand edit.
   await press(page, 'Control+z');
   await expect(app.locator('.dimension-pair > div').first()).toContainText('80');
+  await noProblems(page);
+});
+
+test('the assistant saves in Docs: a new version, a new file in another format, and a refusal for a read-only file', async ({ page }) => {
+  const { app, id } = await startWith(page, { file: ['foto.png', 80, 64, '#2563eb'] });
+  // Draw and save in one go, before React renders: the export must take the drawing just made.
+  const version = await page.evaluate(async () => {
+    await window.werkplek.run('paint_tekenen', { vormen: [{ soort: 'rechthoek', van: { x: 0, y: 0 }, naar: { x: 79, y: 63 }, kleur: '#dc2626', gevuld: true }] });
+    return window.werkplek.run('paint_exporteren');
+  });
+  expect(version).toEqual({ naam: 'foto.png', versie: 2, kopie: false });
+  await expect(app.locator('.statusbar')).toContainText('Opgeslagen in Docs');
+  await expect(app.locator('.toast')).toContainText('nieuwe versie');
+  expect(await page.evaluate(fileId => window.werkplek.head(fileId), id!)).toEqual(PNG);
+  const red = await page.evaluate(async fileId => {
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(window.werkplek.head(fileId, 1e7))]));
+    const ctx = new OffscreenCanvas(1, 1).getContext('2d')!; ctx.drawImage(bitmap, -40, -32);
+    return [...ctx.getImageData(0, 0, 1, 1).data];
+  }, id!);
+  expect(red).toEqual([220, 38, 38, 255]);
+
+  // A new file in another format becomes the open file.
+  expect(await page.evaluate(() => window.werkplek.run('paint_exporteren', { naam: 'voor klant', formaat: 'jpeg' }))).toEqual({ naam: 'voor klant.jpg', versie: 1, kopie: false });
+  await expect(app.locator('.document-tab')).toContainText('voor klant.jpg');
+  await expect(app.locator('.toast')).toContainText('Opgeslagen in Docs: voor klant.jpg');
+  const jpeg = await page.evaluate(() => window.werkplek.files().find(f => f.name === 'voor klant.jpg')!.id);
+  expect(await page.evaluate(fileId => window.werkplek.head(fileId, 3), jpeg)).toEqual([255, 216, 255]);
+  expect(await page.evaluate(() => window.werkplek.files().map(f => [f.name, f.versions]))).toEqual([['foto.png', [1, 2]], ['voor klant.jpg', [1]]]);
+
+  // A host refusal and a read-only file come back as short codes; nothing is saved.
+  await page.evaluate(() => window.werkplek.refuseNext('quotum_ruimte_vol'));
+  await expect(page.evaluate(() => window.werkplek.run('paint_exporteren'))).rejects.toThrow(/docs_weigert: De ruimte is vol/);
+  await page.evaluate(() => window.werkplek.openNextReadOnly());
+  await press(page, 'Control+o');
+  await app.getByRole('dialog').getByRole('button', { name: /foto.png/ }).click();
+  await expect(app.locator('.statusbar')).toContainText('Alleen-lezen');
+  await expect(page.evaluate(() => window.werkplek.run('paint_exporteren'))).rejects.toThrow(/opslaan_als_nodig: het bestand is alleen-lezen; geef een naam/);
+  expect(await page.evaluate(() => window.werkplek.files().map(f => [f.name, f.versions]))).toEqual([['foto.png', [1, 2]], ['voor klant.jpg', [1]]]);
   await noProblems(page);
 });

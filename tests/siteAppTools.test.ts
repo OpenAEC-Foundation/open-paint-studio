@@ -32,10 +32,10 @@ async function pixel(doc: PaintDocument, x: number, y: number) {
   return Array.from((await render(doc)).getContext('2d')!.getImageData(x, y, 1, 1).data);
 }
 
-test('definitions: 6–12 paint_ tools with a Dutch description and an object schema', async () => {
+test('definitions: 6–13 paint_ tools with a Dutch description and an object schema', async () => {
   const { app } = setup();
   const definitions = await app.definitions();
-  assert.ok(definitions.length >= 6 && definitions.length <= 12);
+  assert.ok(definitions.length >= 6 && definitions.length <= 13);
   assert.deepEqual(app.tools(), definitions.map(def => def.name));
   for (const def of definitions) {
     assert.match(def.name, /^paint_[a-z_]+$/);
@@ -179,4 +179,18 @@ test('a capture of a busy photo stays under the answer limit of the contract', a
   const shot = await app.run('paint_vastleggen', {}) as { afbeelding: string; breedte: number };
   assert.ok(shot.afbeelding.length <= MAX_CAPTURE_CHARS, `${shot.afbeelding.length} characters`);
   assert.ok(shot.breedte >= 32, 'still large enough to see something');
+});
+
+test('exporteren hands the request to Docs, refuses without Docs and asks for a name with a format', async () => {
+  const { app, host } = setup();
+  await assert.rejects(app.run('paint_exporteren'), /^Error: geen_docs/);
+  const requests: unknown[] = [];
+  host.exportToDocs = async request => { requests.push(request); return { naam: 'plan.png', versie: 2, kopie: false }; };
+  assert.deepEqual(await app.run('paint_exporteren'), { naam: 'plan.png', versie: 2, kopie: false });
+  await app.run('paint_exporteren', { naam: ' ontwerp ', formaat: 'ifcx' });
+  assert.deepEqual(requests, [{ naam: undefined, formaat: undefined }, { naam: 'ontwerp', formaat: 'ifcx' }]);
+  await assert.rejects(app.run('paint_exporteren', { formaat: 'jpeg' }), /^Error: ongeldige_argumenten: formaat alleen met een naam/);
+  await assert.rejects(app.run('paint_exporteren', { naam: 'x', formaat: 'gif' }), /^Error: ongeldige_argumenten: formaat/);
+  assert.equal(requests.length, 2);
+  assert.equal(siteAppToolDefinitions.find(def => def.name === 'paint_exporteren')?.bevestigen, true);
 });
