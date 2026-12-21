@@ -60,7 +60,7 @@ jobs:
           - **macOS**: \`*_universal.dmg\` (universeel, Intel en Apple Silicon)
           - **Linux**: \`*_amd64.deb\` of \`*_amd64.AppImage\`
 
-          Controleer een download met \`SHA256SUMS\`.
+          Controleer een download met \`SHA256SUMS\`. De Linux-pakketten en \`SHA256SUMS\` zijn ondertekend met de OpenPGP-sleutel van de OpenAEC Foundation (\`.asc\`), vingerafdruk \`${{ vars.OPENAEC_GPG_FINGERPRINT }}\`: \`gpg --import OpenAEC-release-key.asc\` en daarna \`gpg --verify <bestand>.asc <bestand>\`.
 
           ---
 
@@ -75,7 +75,7 @@ jobs:
           - **macOS**: \`*_universal.dmg\` (universal, Intel and Apple Silicon)
           - **Linux**: \`*_amd64.deb\` or \`*_amd64.AppImage\`
 
-          Check a download against \`SHA256SUMS\`.
+          Check a download against \`SHA256SUMS\`. The Linux packages and \`SHA256SUMS\` are signed with the OpenAEC Foundation OpenPGP key (\`.asc\`), fingerprint \`${{ vars.OPENAEC_GPG_FINGERPRINT }}\`: \`gpg --import OpenAEC-release-key.asc\`, then \`gpg --verify <file>.asc <file>\`.
           EOF
           gh release create "$TAG" --draft --verify-tag --title "OpenAEC Paint Studio $TAG" --notes-file notes.md
   desktop:
@@ -244,6 +244,15 @@ jobs:
           files=(release-assets/*)
           test ${#files[@]} -gt 0 || { echo 'No installers were built'; exit 1; }
           ls -l release-assets
+      - name: Sign the Linux packages with the OpenAEC OpenPGP key
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          OPENAEC_GPG_PRIVATE_KEY: ${{ secrets.OPENAEC_GPG_PRIVATE_KEY }}
+          OPENAEC_GPG_PASSPHRASE: ${{ secrets.OPENAEC_GPG_PASSPHRASE }}
+          OPENAEC_GPG_FINGERPRINT: ${{ vars.OPENAEC_GPG_FINGERPRINT }}
+        # Stops the release when the key is missing, like the Windows and macOS signing steps.
+        run: bash scripts/sign-linux.sh release-assets/*.deb release-assets/*.AppImage
       - name: Sign installers with the optional release key
         shell: bash
         env:
@@ -269,11 +278,19 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Add SHA256SUMS to the draft release
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Add the signed SHA256SUMS and the public release key to the draft release
+        env:
+          OPENAEC_GPG_PRIVATE_KEY: ${{ secrets.OPENAEC_GPG_PRIVATE_KEY }}
+          OPENAEC_GPG_PASSPHRASE: ${{ secrets.OPENAEC_GPG_PASSPHRASE }}
+          OPENAEC_GPG_FINGERPRINT: ${{ vars.OPENAEC_GPG_FINGERPRINT }}
         run: |
           mkdir assets
           cd assets
           gh release download "$TAG" --pattern '*.deb' --pattern '*.AppImage' --pattern '*.exe' --pattern '*.dmg'
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --clobber
+          bash ../scripts/sign-linux.sh --export-public-key OpenAEC-release-key.asc SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS SHA256SUMS.asc OpenAEC-release-key.asc --clobber

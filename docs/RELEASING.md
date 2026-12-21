@@ -12,7 +12,7 @@ Versions follow `YYYY.WW.N`: the ISO year and week of the release, then a patch 
 
 1. Set the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `shared/version.ts`.
 2. Commit, then push the tag: `git tag v2026.43.2 && git push origin v2026.43.2`.
-3. `.github/workflows/release.yml` checks that the tag matches every version file, runs the tests and creates the draft release **OpenAEC Paint Studio v2026.43.2**. It uploads the Windows NSIS installer (current user), the universal macOS DMG, the Linux DEB and AppImage, and `SHA256SUMS`.
+3. `.github/workflows/release.yml` checks that the tag matches every version file, runs the tests and creates the draft release **OpenAEC Paint Studio v2026.43.2**. It uploads the Windows NSIS installer (current user), the universal macOS DMG, the Linux DEB and AppImage with their OpenPGP signatures (`.asc`), `SHA256SUMS` with `SHA256SUMS.asc`, and the public release key `OpenAEC-release-key.asc`.
 4. Write the release notes in the draft and publish it. The release stays a draft until someone publishes it.
 
 To build a tag again, for example after a failed job, run **Release** by hand with that tag: `gh workflow run release.yml -f tag=v2026.43.2`. It reuses the draft and replaces its assets, so the tag never moves.
@@ -52,7 +52,16 @@ Releases are always signed with the OpenAEC Foundation organisation secrets; the
 
 - Windows: Azure Artifact Signing with `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` and `AZURE_CERTIFICATE_PROFILE_NAME`. The workflow downloads signtool and the signing dlib as pinned, hash-checked NuGet packages; Tauri signs the app, `uninstall.exe` and the installer. A silent test installation checks every signature, including the bundled `WebView2Loader.dll`.
 - macOS: the Developer ID certificate in `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY`; notarization with the App Store Connect API key in `APPLE_API_KEY`, `APPLE_API_KEY_CONTENT`, `APPLE_API_ISSUER` and `APPLE_TEAM_ID`. The workflow checks the signature, Gatekeeper and the stapled ticket of the app in the DMG.
-- Linux packages have no native signature.
+- Linux: the OpenAEC Foundation OpenPGP release key in `OPENAEC_GPG_PRIVATE_KEY` (the signing subkey) and `OPENAEC_GPG_PASSPHRASE`, with its fingerprint in the organisation variable `OPENAEC_GPG_FINGERPRINT`. `scripts/sign-linux.sh` writes a detached, armored signature next to the DEB, the AppImage and `SHA256SUMS`, refuses a key whose fingerprint differs and verifies every signature. These are detached signatures, not signatures embedded in the DEB, and Snap Store assertions are separate. `tests/linux-signing.test.ts` runs the script with a throwaway key on every test run.
+
+Verify a Linux download against the published fingerprint `13F6D414ADEE4ED4CD09AC60601D86C93C504D29`, which is also recorded in issue #2:
+
+```sh
+gpg --import OpenAEC-release-key.asc
+gpg --fingerprint 13F6D414ADEE4ED4CD09AC60601D86C93C504D29
+gpg --verify OpenAEC-Paint-Studio_<version>_amd64.deb.asc OpenAEC-Paint-Studio_<version>_amd64.deb
+gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS
+```
 
 Organisation secrets are shared with selected repositories. An organisation admin adds this repository to each secret under **Organisation settings → Secrets and variables → Actions**.
 
