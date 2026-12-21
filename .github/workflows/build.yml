@@ -21,6 +21,8 @@ jobs:
           node-version: 22
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
+      - name: Check the OpenAEC-Blueprint copy in src/openaec
+        run: pnpm check:blueprint
       - run: pnpm build
       - run: pnpm test
       - name: Use the runner-provided Chrome browser

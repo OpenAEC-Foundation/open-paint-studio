@@ -30,7 +30,7 @@ The Forge dark theme with all objects selected using Ctrl+A.
 - Export PNG, JPEG, WebP or SVG; save the raster image embedded in IFCX or IFCXB.
 - Undo/redo (40 recent document states), Ctrl+wheel zoom, middle-button drag to pan, pixel grid and local draft recovery using IndexedDB.
 - Ctrl+A selects all objects together for moving, resizing or deleting; text fields retain normal text selection.
-- Dutch and English; light, Forge, OpenAEC, Blueprint and high contrast themes. Fonts are bundled for offline use.
+- Dutch and English; the OpenAEC-Blueprint themes light, dark, Blueprint, high contrast dark and high contrast light. Fonts are bundled for offline use.
 
 ## Run
 
@@ -64,7 +64,9 @@ See [API](docs/API.md), [MCP](docs/MCP.md), and [builds and signing](docs/RELEAS
 
 ## Style provenance
 
-Adapted from [OpenAEC-Foundation/OpenAEC-style-book](https://github.com/OpenAEC-Foundation/OpenAEC-style-book), local revision `dfdcd415b26604081b1699560621d3e9ae7ea6bf`. Reuses the theme definitions, ribbon components and OpenAEC logo; the Paint shell follows its desktop workspace structure. No BIM/reporting modules from the template are included.
+Colours, themes and fonts come from [OpenAEC-Foundation/OpenAEC-Blueprint](https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint) (`web/`). The files are copied unchanged into `src/openaec/` at one fixed Blueprint commit, recorded in `src/openaec/blueprint.lock.json`. Do not edit them here: change the style in the Blueprint, set the new commit in `scripts/sync-blueprint.mjs` and run `pnpm sync:blueprint` (needs `gh auth login`, the Blueprint is private). CI runs `pnpm check:blueprint`, which fails if the copy differs from the lock file.
+
+The ribbon components and OpenAEC logo were adapted from the archived [OpenAEC-style-book](https://github.com/OpenAEC-Foundation/OpenAEC-style-book), revision `dfdcd415b26604081b1699560621d3e9ae7ea6bf`; the Paint shell follows its desktop workspace structure. No BIM/reporting modules from the template are included.
 
 OpenAEC brand assets and template-derived components remain **CC BY-SA 4.0**. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). New editor and service code is MIT licensed.
 

@@ -29,12 +29,21 @@ function Action({ icon: Icon, label, onClick, disabled, active }: { icon: Compon
   return <button className={`action ${active ? 'selected' : ''}`} onClick={onClick} disabled={disabled}><Icon size={21}/><span>{label}</span></button>;
 }
 
+// The five OpenAEC-Blueprint themes (data-oa-theme). Themes saved before the Blueprint migration map to their counterpart.
+const themes = [['light', 'light'], ['dark', 'dark'], ['blueprint', 'blueprint'], ['high-contrast-dark', 'highContrastDark'], ['high-contrast-light', 'highContrastLight']] as const;
+type Theme = typeof themes[number][0];
+const legacyThemes: Record<string, Theme> = { forge: 'dark', openaec: 'dark', contrast: 'high-contrast-dark' };
+function savedTheme(): Theme {
+  const saved = localStorage.getItem('paint-theme') || 'light';
+  return themes.some(([id]) => id === saved) ? saved as Theme : legacyThemes[saved] ?? 'light';
+}
+
 export default function App() {
   const [doc, setDoc] = useState<PaintDocument>(() => newDocument());
   const [past, setPast] = useState<PaintDocument[]>([]), [future, setFuture] = useState<PaintDocument[]>([]);
   const [tool, setTool] = useState<Tool>('brush'), [color, setColor] = useState('#36363e'), [size, setSize] = useState(8), [opacity, setOpacity] = useState(100), [filled, setFilled] = useState(false);
   const [language, setLanguage] = useState<'en' | 'nl'>(() => localStorage.getItem('paint-language') === 'en' ? 'en' : 'nl');
-  const [theme, setTheme] = useState(() => localStorage.getItem('paint-theme') || 'light');
+  const [theme, setTheme] = useState<Theme>(savedTheme);
   const t = useCallback((key: Label) => labels[language][key], [language]);
   const [tab, setTab] = useState('home'), [fileOpen, setFileOpen] = useState(false), [modal, setModal] = useState('');
   const [zoom, setZoom] = useState(75), [grid, setGrid] = useState(false), [position, setPosition] = useState<Point>({ x: 0, y: 0 });
@@ -107,7 +116,7 @@ export default function App() {
     if (isDesktop()) import('@tauri-apps/api/window').then(({getCurrentWindow}) => getCurrentWindow().setTitle(`${doc.name} — OpenAEC Paint Studio`)).catch(fail);
   }, [doc.name, fail]);
   useEffect(() => {
-    document.documentElement.dataset.theme = theme; document.documentElement.lang = language;
+    document.documentElement.dataset.oaTheme = theme; document.documentElement.lang = language;
     localStorage.setItem('paint-theme', theme); localStorage.setItem('paint-language', language);
   }, [theme, language]);
   useEffect(() => {
@@ -500,7 +509,7 @@ export default function App() {
     <Dialog title={t('resize')} open={modal === 'resize'} close={() => setModal('')}><form onSubmit={e => { e.preventDefault(); void transform('resize'); }}><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><button className="primary" type="submit">{t('apply')}</button></form></Dialog>
     <Dialog title={t('adjustments')} open={modal==='adjust'} close={()=>setModal('')}><p>{t('vectorHint')}</p>{(['brightness','contrast','saturation'] as const).map(key=><label key={key}>{t(key==='contrast'?'contrastValue':key)} <span>{corrections[key]}</span><input type="range" min={key==='saturation'?0:-100} max={key==='saturation'?200:100} value={corrections[key]} onChange={e=>setCorrections(value=>({...value,[key]:+e.target.value}))}/></label>)}<button className="primary" onClick={()=>void filterImage('adjust')}>{t('apply')}</button></Dialog>
     <Dialog title={t('formats')} open={modal==='formats'} close={()=>setModal('')}><p>PNG · JPEG · GIF · WebP · BMP · TIFF · HEIC / HEIF · AVIF · PSD · SVG · ICO · TGA · JPEG XL · JPEG 2000 · EXR · RAW</p><p>{language==='nl'?'Bij animaties en bestanden met meerdere pagina’s wordt het eerste beeld geopend. Grote afbeeldingen worden passend gemaakt.':'Animations and multipage files open as a single first frame. Large images are scaled to fit.'}</p><div className="format-list">{formats.map(item=><span key={item.format} title={item.description}>{item.format}</span>)}</div></Dialog>
-    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value)}>{(['light', 'forge', 'openaec', 'blueprint', 'contrast'] as const).map(id => <option key={id} value={id}>{t(id)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><p>{t('help')}</p><p>Ctrl+S · Ctrl+O · Ctrl+Z · Ctrl+Shift+Z<br/>Shift: 45° / 1:1 · [ / ]: {t('size')}</p><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('about')}</p><a href="https://github.com/OpenAEC-Foundation/OpenAEC-style-book" target="_blank" rel="noreferrer">OpenAEC style book · CC BY-SA 4.0</a></div></Dialog>
+    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><p>{t('help')}</p><p>Ctrl+S · Ctrl+O · Ctrl+Z · Ctrl+Shift+Z<br/>Shift: 45° / 1:1 · [ / ]: {t('size')}</p><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('about')}</p><a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a></div></Dialog>
     <Dialog title="API · MCP" open={modal === 'api'} close={() => setModal('')}><p>{t('apiHint')}</p><code>{apiBase}</code><label>{t('token')}<input type="password" autoComplete="off" value={token} onChange={e => { setToken(e.target.value); setRemote(null); }}/></label><div className="form-row"><button className="wide-button" disabled={apiBusy || !token} onClick={() => void apiAction('list')}>{t('connect')}</button><button className="primary" disabled={apiBusy || !token} onClick={() => void apiAction('push')}>{t('push')}</button></div><label>{t('documentId')}<input value={remoteId} onChange={e => setRemoteId(e.target.value)}/></label>{remoteList.length > 0 && <select aria-label={t('project')} onChange={e => setRemoteId(e.target.value)} value={remoteId}><option value="">—</option>{remoteList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>}<button className="wide-button" disabled={apiBusy || !token || !remoteId} onClick={() => void apiAction('pull')}>{t('pull')}</button>{remote && <small>{remote.id} · revision {remote.revision}</small>}</Dialog>
   </div>;
 }

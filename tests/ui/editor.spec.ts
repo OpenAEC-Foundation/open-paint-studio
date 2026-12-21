@@ -23,8 +23,15 @@ test('draw, undo/redo, export, transform and restore a local draft', async ({ pa
 });
 test('settings switch language and theme', async ({ page }) => {
   await page.goto('/'); await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const dialog = page.getByRole('dialog'); await dialog.getByLabel('Thema', { exact: true }).selectOption('forge'); await dialog.getByLabel('Taal', { exact: true }).selectOption('en');
-  await expect(dialog.getByRole('heading', { name: 'Settings' })).toBeVisible(); await expect(page.locator('html')).toHaveAttribute('data-theme', 'forge');
+  const dialog = page.getByRole('dialog'); await dialog.getByLabel('Thema', { exact: true }).selectOption('dark'); await dialog.getByLabel('Taal', { exact: true }).selectOption('en');
+  await expect(dialog.getByRole('heading', { name: 'Settings' })).toBeVisible(); await expect(page.locator('html')).toHaveAttribute('data-oa-theme', 'dark');
+});
+
+test('themes saved before the Blueprint migration open as their Blueprint counterpart', async ({ page }) => {
+  await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('paint-theme', 'forge'); sessionStorage.setItem('seeded', '1'); } });
+  await page.goto('/'); await expect(page.locator('html')).toHaveAttribute('data-oa-theme', 'dark');
+  await page.evaluate(() => localStorage.setItem('paint-theme', 'contrast')); await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-oa-theme', 'high-contrast-dark');
 });
 test('open an image, resize it and crop a region', async ({ page }) => {
   const sample = createCanvas(100, 80), ctx = sample.getContext('2d');
