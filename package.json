@@ -19,11 +19,11 @@
     "tauri": "tauri",
     "desktop:build": "tauri build",
     "sign": "node scripts/sign.mjs",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "sync:blueprint": "node scripts/sync-blueprint.mjs",
+    "check:blueprint": "node scripts/sync-blueprint.mjs --check"
   },
   "dependencies": {
-    "@fontsource/inter": "^5.2.8",
-    "@fontsource/space-grotesk": "^5.2.10",
     "@imagemagick/magick-wasm": "0.0.44",
     "@modelcontextprotocol/server": "^2.3.1",
     "@napi-rs/canvas": "^0.1.80",

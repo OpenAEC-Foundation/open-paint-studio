@@ -1,10 +1,8 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource/inter/latin-400.css';
-import '@fontsource/inter/latin-500.css';
-import '@fontsource/inter/latin-600.css';
-import '@fontsource/space-grotesk/latin-700.css';
-import './themes.css';
+import './openaec/openaec-fonts.css';
+import './openaec/openaec-tokens.css';
+import './openaec/openaec-components.css';
 import './components/ribbon/Ribbon.css';
 import './App.css';
 import './refinements.css';
