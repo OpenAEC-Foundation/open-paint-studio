@@ -1,3 +1,4 @@
+import './supercloud/zodConfig';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import './openaec/openaec-fonts.css';

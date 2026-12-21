@@ -16,6 +16,13 @@ export async function draftStore(value?: PaintDocument): Promise<PaintDocument |
   } finally { db.close(); }
 }
 export const isDesktop = () => '__TAURI_INTERNALS__' in window;
+// In the SuperCloud workplace the frame has an opaque origin: localStorage may throw or forget everything on reload.
+export function readSetting(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+export function writeSetting(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* no storage in this frame; the setting lasts this session */ }
+}
 export async function saveFile(name: string, data: Blob, extension: string) {
   if (isDesktop()) {
     const { save } = await import('@tauri-apps/plugin-dialog');

@@ -1,0 +1,439 @@
+[
+  {
+    "name": "paint_stand",
+    "description": "Stand van de tekening: naam, afmetingen, achtergrond, aantal lagen, het actieve gereedschap met kleur en dikte, en of ongedaan maken kan.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "paint_lagen",
+    "description": "De lagen van onder naar boven (elke vorm, tekst of afbeelding is een laag) met index, soort, kleur, dikte en begrenzing in px.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "van": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "aantal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "paint_tekenen",
+    "description": "Teken rechthoeken, ellipsen, lijnen, tekst of penseellijnen in px (oorsprong linksboven). Elke vorm wordt een nieuwe laag; alles samen is één stap om ongedaan te maken.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "vormen": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "soort": {
+                "type": "string",
+                "enum": [
+                  "rechthoek",
+                  "ellips",
+                  "lijn",
+                  "tekst",
+                  "penseel"
+                ]
+              },
+              "van": {
+                "description": "rechthoek, ellips, lijn: beginpunt",
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ]
+              },
+              "naar": {
+                "description": "rechthoek, ellips, lijn: eindpunt",
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ]
+              },
+              "op": {
+                "description": "tekst: linkerbovenhoek",
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ]
+              },
+              "tekst": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "punten": {
+                "description": "penseel: de lijn door deze punten",
+                "minItems": 1,
+                "maxItems": 5000,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ]
+                }
+              },
+              "kleur": {
+                "description": "#RRGGBB; standaard de kleur van de app",
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              "dikte": {
+                "description": "lijndikte of lettergrootte in px",
+                "type": "number",
+                "minimum": 1,
+                "maximum": 200
+              },
+              "dekking": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "gevuld": {
+                "type": "boolean"
+              },
+              "lettertype": {
+                "type": "string",
+                "enum": [
+                  "sans-serif",
+                  "serif",
+                  "monospace"
+                ]
+              },
+              "vet": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "soort"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "vormen"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_laag_wijzigen",
+    "description": "Wijzig een laag: kleur, dikte, dekking, gevuld, tekst, of verschuif hem. Eén stap om ongedaan te maken.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "kleur": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "dikte": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "dekking": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "gevuld": {
+          "type": "boolean"
+        },
+        "tekst": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "verschuif": {
+          "description": "verplaatsing in px",
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ]
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_laag_verwijderen",
+    "description": "Verwijder lagen op index (zie paint_lagen). Eén stap om ongedaan te maken.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "indices": {
+          "minItems": 1,
+          "maxItems": 2000,
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "required": [
+        "indices"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_bijsnijden",
+    "description": "Snijd de afbeelding bij tot het gebied x, y, breedte, hoogte in px.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "breedte": {
+          "type": "number",
+          "minimum": 1
+        },
+        "hoogte": {
+          "type": "number",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "breedte",
+        "hoogte"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_schalen",
+    "description": "Schaal de hele afbeelding naar breedte × hoogte px (maximaal 4096, samen maximaal 8 megapixel).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "breedte": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "hoogte": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        }
+      },
+      "required": [
+        "breedte",
+        "hoogte"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_draaien",
+    "description": "Draai de afbeelding een kwartslag naar rechts of links, of spiegel hem horizontaal of verticaal.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "richting": {
+          "type": "string",
+          "enum": [
+            "rechts",
+            "links",
+            "horizontaal_spiegelen",
+            "verticaal_spiegelen"
+          ]
+        }
+      },
+      "required": [
+        "richting"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_filter",
+    "description": "Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Voegt de lagen samen tot één afbeelding.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "soort": {
+          "type": "string",
+          "enum": [
+            "grijswaarden",
+            "negatief",
+            "sepia",
+            "aanpassen"
+          ]
+        },
+        "helderheid": {
+          "type": "number",
+          "minimum": -100,
+          "maximum": 100
+        },
+        "contrast": {
+          "type": "number",
+          "minimum": -100,
+          "maximum": 100
+        },
+        "verzadiging": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "soort"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_nieuw",
+    "description": "Begin een nieuwe lege tekening (vervangt de huidige; ongedaan maken brengt hem terug). Achtergrond #RRGGBB of transparent, standaard wit.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "breedte": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "hoogte": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "naam": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "achtergrond": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            {
+              "type": "string",
+              "const": "transparent"
+            }
+          ]
+        }
+      },
+      "required": [
+        "breedte",
+        "hoogte"
+      ],
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_undo",
+    "description": "Maak de laatste stap ongedaan, ook een stap van de gebruiker.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "bevestigen": true
+  },
+  {
+    "name": "paint_vastleggen",
+    "description": "Een kleine afbeelding van de tekening als data-URL (PNG, of JPEG als dat niet past; hoogstens 30.000 tekens), om te zien wat er staat.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "maximaal": {
+          "description": "langste zijde in px, standaard 256",
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 1024
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

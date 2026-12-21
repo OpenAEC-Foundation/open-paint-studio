@@ -14,3 +14,4 @@ test-results/
 playwright-report/
 artifacts/
 native-signing.json
+dist-platform/

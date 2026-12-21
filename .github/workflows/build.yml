@@ -28,11 +28,14 @@ jobs:
       - name: Use the runner-provided Chrome browser
         run: google-chrome --version
       - run: PAINT_TEST_PRODUCTION=1 PAINT_TEST_BROWSER_CHANNEL=chrome pnpm test:ui
+      - name: Build the SuperCloud bundle and test it in the fake workplace
+        run: pnpm build:platform && PAINT_TEST_BROWSER_CHANNEL=chrome pnpm test:werkplek
       - uses: actions/upload-artifact@v4
         with:
           name: web-and-services
           path: |
             dist/
+            dist-platform/
             dist-services/
             package.json
             pnpm-lock.yaml
