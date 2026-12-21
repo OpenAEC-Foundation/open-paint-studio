@@ -62,6 +62,10 @@ After building, the services also run with `node dist-services/services/api.js` 
 
 See [API](docs/API.md), [MCP](docs/MCP.md), and [builds and signing](docs/RELEASING.md).
 
+## SuperCloud workplace
+
+`pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image. `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
+
 ## Style provenance
 
 Colours, themes and fonts come from [OpenAEC-Foundation/OpenAEC-Blueprint](https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint) (`web/`). The files are copied unchanged into `src/openaec/` at one fixed Blueprint commit, recorded in `src/openaec/blueprint.lock.json`. Do not edit them here: change the style in the Blueprint, set the new commit in `scripts/sync-blueprint.mjs` and run `pnpm sync:blueprint` (needs `gh auth login`, the Blueprint is private). CI runs `pnpm check:blueprint`, which fails if the copy differs from the lock file.

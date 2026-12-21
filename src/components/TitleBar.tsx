@@ -1,13 +1,14 @@
 import { Minus, Square, X, Undo2, Redo2, Save, Settings } from 'lucide-react';
 import { isDesktop } from '../storage';
 import { releaseVersion } from '../version';
+import { publicAsset } from '../supercloud/platform';
 export default function TitleBar({ name, save, undo, redo, settings, canUndo, canRedo }: { name: string; save: () => void; undo: () => void; redo: () => void; settings: () => void; canUndo: boolean; canRedo: boolean }) {
   async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
     await getCurrentWindow()[action]();
   }
   return <header className="titlebar">
-    <div className="brand"><img src="/app-icon.svg" alt="Open Paint Studio"/><span>Open<span className="brand-aec">AEC</span> <b>Paint Studio</b></span></div>
+    <div className="brand"><img src={publicAsset('app-icon.svg')} alt="Open Paint Studio"/><span>Open<span className="brand-aec">AEC</span> <b>Paint Studio</b></span></div>
     <span className="titlebar-separator"/>
     <button onClick={save} title="Save (Ctrl+S)" aria-label="Save"><Save size={16}/></button>
     <button onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo}><Undo2 size={16}/></button>

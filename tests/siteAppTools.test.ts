@@ -4,7 +4,9 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { newDocument, type PaintDocument } from '../shared/document.js';
 import { renderPng } from '../services/renderer.js';
 import type { RenderedCanvas } from '../src/documentCommands.js';
-import { createSiteAppTools, installSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
+import { readFileSync } from 'node:fs';
+import { createSiteAppTools, siteAppToolDefinitions, MAX_CAPTURE_CHARS, type PaintHost } from '../src/siteAppTools.js';
+import { installSiteAppTools } from '../src/supercloud/appTools.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
@@ -19,12 +21,12 @@ function setup(start = newDocument(64, 48, 'Proef')) {
     canUndo: () => state.past.length > 0, canRedo: () => state.future.length > 0,
     settings: () => ({ tool: 'brush', color: '#36363e', size: 8, opacity: 1, filled: false }),
     busy: () => state.busy, render,
-    async capture(doc, width, height) {
+    async capture(doc, width, height, type = 'image/png') {
       const canvas = createCanvas(width, height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0, width, height);
-      return canvas.toDataURL('image/png');
+      return type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 80) : canvas.toDataURL('image/png');
     },
   };
-  return { state, app: createSiteAppTools(host) };
+  return { state, host, app: createSiteAppTools(host) };
 }
 async function pixel(doc: PaintDocument, x: number, y: number) {
   return Array.from((await render(doc)).getContext('2d')!.getImageData(x, y, 1, 1).data);
@@ -142,14 +144,39 @@ test('calls run one after the other', async () => {
   assert.equal(state.doc.operations.length, 3); assert.equal(state.past.length, 3);
 });
 
-test('installs on a browser window, not under Tauri', () => {
-  const { app } = setup(); void app;
-  const host = {} as PaintHost;
-  const browser = {} as Window & { __OPDS_APP__?: unknown };
+test('installs on a browser window, not under Tauri, and loads the tools on the first call', async () => {
+  const { host } = setup();
+  const browser = {} as Window & { __OPDS_APP__?: { run: (name: string, args?: object) => Promise<unknown>; tools: () => Promise<string[]> } };
   const remove = installSiteAppTools(host, browser as never);
-  assert.equal(typeof (browser.__OPDS_APP__ as { run: unknown }).run, 'function');
+  assert.equal(typeof browser.__OPDS_APP__!.run, 'function');
+  assert.deepEqual(await browser.__OPDS_APP__!.tools(), siteAppToolDefinitions.map(def => def.name));
+  assert.equal((await browser.__OPDS_APP__!.run('paint_stand') as { naam: string }).naam, 'Proef');
   remove(); assert.equal(browser.__OPDS_APP__, undefined);
   const tauri = { __TAURI_INTERNALS__: {} } as unknown as Window & { __OPDS_APP__?: unknown };
   installSiteAppTools(host, tauri as never);
   assert.equal(tauri.__OPDS_APP__, undefined);
+});
+
+test('mcp-tools.json next to the bundle matches the tools, with bevestigen on every tool that changes the drawing', () => {
+  const file = JSON.parse(readFileSync(new URL('../src/supercloud/mcp-tools.json', import.meta.url), 'utf8'));
+  assert.deepEqual(file, JSON.parse(JSON.stringify(siteAppToolDefinitions)), 'run: pnpm tools:manifest');
+  const reading = file.filter((def: { bevestigen?: boolean }) => !def.bevestigen).map((def: { name: string }) => def.name);
+  assert.deepEqual(reading, ['paint_stand', 'paint_lagen', 'paint_vastleggen']);
+});
+
+test('stand names the file from Docs when one is open', async () => {
+  const { host } = setup();
+  const app = createSiteAppTools({ ...host, file: () => ({ naam: 'foto.png', versie: 3, alleenLezen: false, nietOpgeslagen: true }) });
+  assert.deepEqual((await app.run('paint_stand') as { bestand: unknown }).bestand, { naam: 'foto.png', versie: 3, alleenLezen: false, nietOpgeslagen: true });
+});
+
+test('a capture of a busy photo stays under the answer limit of the contract', async () => {
+  const { app, state } = setup(newDocument(1600, 1200));
+  const noise = createCanvas(400, 300), ctx = noise.getContext('2d'), pixels = ctx.createImageData(400, 300);
+  for (let i = 0; i < pixels.data.length; i++) pixels.data[i] = (i * 2654435761) >>> 24;
+  ctx.putImageData(pixels, 0, 0);
+  state.doc = { ...state.doc, operations: [{ type: 'image', data: noise.toDataURL('image/png'), sourceSize: { width: 1600, height: 1200 } }] };
+  const shot = await app.run('paint_vastleggen', {}) as { afbeelding: string; breedte: number };
+  assert.ok(shot.afbeelding.length <= MAX_CAPTURE_CHARS, `${shot.afbeelding.length} characters`);
+  assert.ok(shot.breedte >= 32, 'still large enough to see something');
 });

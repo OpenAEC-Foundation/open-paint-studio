@@ -22,10 +22,13 @@ export interface PaintHost {
   settings(): { tool: string; color: string; size: number; opacity: number; filled: boolean };
   busy(): boolean;
   render: Render;
-  /** The rendered document scaled to width × height, as a PNG data URL. */
-  capture(doc: PaintDocument, width: number, height: number): Promise<string>;
+  /** The rendered document scaled to width × height, as a PNG (default) or JPEG data URL. */
+  capture(doc: PaintDocument, width: number, height: number, type?: 'image/png' | 'image/jpeg'): Promise<string>;
+  /** The file from Docs that is open in the SuperCloud workplace, if any. */
+  file?(): { naam: string; versie: string | number; alleenLezen: boolean; nietOpgeslagen: boolean } | null;
 }
-export interface SiteAppToolDefinition { name: string; description: string; inputSchema: object }
+/** `bevestigen`: the tool changes the drawing, so the SuperCloud asks the user first (docs/supercloud-koppeling.md). */
+export interface SiteAppToolDefinition { name: string; description: string; inputSchema: object; bevestigen?: true }
 export interface SiteAppTools {
   tools(): string[];
   definitions(): Promise<SiteAppToolDefinition[]>;
@@ -70,7 +73,7 @@ const schemas = {
     achtergrond: z.union([colorSchema, z.literal('transparent')]).optional(),
   }).strict(),
   paint_undo: z.object({}).strict(),
-  paint_vastleggen: z.object({ maximaal: z.number().int().min(64).max(1024).optional().describe('langste zijde in px, standaard 512') }).strict(),
+  paint_vastleggen: z.object({ maximaal: z.number().int().min(64).max(1024).optional().describe('langste zijde in px, standaard 256') }).strict(),
 };
 type ToolName = keyof typeof schemas;
 
@@ -86,13 +89,17 @@ const descriptions: Record<ToolName, string> = {
   paint_filter: 'Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Voegt de lagen samen tot één afbeelding.',
   paint_nieuw: 'Begin een nieuwe lege tekening (vervangt de huidige; ongedaan maken brengt hem terug). Achtergrond #RRGGBB of transparent, standaard wit.',
   paint_undo: 'Maak de laatste stap ongedaan, ook een stap van de gebruiker.',
-  paint_vastleggen: 'Een kleine PNG van de tekening als data-URL, om te zien wat er staat.',
+  paint_vastleggen: 'Een kleine afbeelding van de tekening als data-URL (PNG, of JPEG als dat niet past; hoogstens 30.000 tekens), om te zien wat er staat.',
 };
 
-const definitions: SiteAppToolDefinition[] = (Object.keys(schemas) as ToolName[]).map(name => {
+/** The tools that only read; every other tool changes the drawing. */
+const readOnlyTools: ToolName[] = ['paint_stand', 'paint_lagen', 'paint_vastleggen'];
+
+export const siteAppToolDefinitions: SiteAppToolDefinition[] = (Object.keys(schemas) as ToolName[]).map(name => {
   const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(schemas[name], { io: 'input' }) as Record<string, unknown>;
-  return { name, description: descriptions[name], inputSchema };
+  return { name, description: descriptions[name], inputSchema, ...(readOnlyTools.includes(name) ? {} : { bevestigen: true as const }) };
 });
+const definitions = siteAppToolDefinitions;
 
 const shapeTypes = { rechthoek: 'rectangle', ellips: 'ellipse', lijn: 'line' } as const;
 const typeNames: Record<Operation['type'], string> = { brush: 'penseel', eraser: 'gum', fill: 'vulling', line: 'lijn', rectangle: 'rechthoek', ellipse: 'ellips', text: 'tekst', image: 'afbeelding' };
@@ -100,8 +107,8 @@ const tools: Record<string, string> = { ...typeNames, picker: 'pipet', crop: 'bi
 const directions: Record<z.infer<typeof schemas.paint_draaien>['richting'], TransformAction> = { rechts: 'rotate', links: 'rotateLeft', horizontaal_spiegelen: 'flip', verticaal_spiegelen: 'flipVertical' };
 const filters = { grijswaarden: 'grayscale', negatief: 'invert', sepia: 'sepia', aanpassen: 'adjust' } as const;
 const round = (value: number) => Math.round(value * 10) / 10;
-/** A data URL bigger than this costs the model too much; the capture gets smaller until it fits. */
-const MAX_CAPTURE_CHARS = 1_000_000;
+/** The contract keeps answers at about 30,000 characters; the capture gets smaller (and JPEG) until it fits. */
+export const MAX_CAPTURE_CHARS = 30_000;
 
 function argumentError(error: z.ZodError): Error {
   const issue = error.issues[0];
@@ -157,6 +164,7 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       naam: doc.name, breedte: doc.width, hoogte: doc.height, achtergrond: doc.background, vectorenBewaren: doc.retainVectors, lagen: doc.operations.length,
       gereedschap: { soort: tools[settings.tool] ?? settings.tool, kleur: settings.color, dikte: settings.size, dekking: settings.opacity, gevuld: settings.filled },
       kanOngedaanMaken: host.canUndo(), kanOpnieuw: host.canRedo(),
+      ...(host.file ? { bestand: host.file() } : {}),
     };
   };
   const save = (next: PaintDocument) => {
@@ -216,13 +224,15 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       if (!host.undo()) throw new Error('niets_ongedaan_te_maken');
       return summary();
     },
-    paint_vastleggen: async ({ maximaal = 512 }) => {
+    paint_vastleggen: async ({ maximaal = 256 }) => {
       const doc = host.document();
-      let scale = Math.min(1, maximaal / Math.max(doc.width, doc.height)), image = '';
-      for (let attempt = 0; attempt < 4; attempt++, scale /= 2) {
+      let scale = Math.min(1, maximaal / Math.max(doc.width, doc.height));
+      for (let attempt = 0; attempt < 6; attempt++, scale /= 2) {
         const width = Math.max(1, Math.round(doc.width * scale)), height = Math.max(1, Math.round(doc.height * scale));
-        image = await host.capture(doc, width, height);
-        if (image.length <= MAX_CAPTURE_CHARS) return { afbeelding: image, breedte: width, hoogte: height, origineel: { breedte: doc.width, hoogte: doc.height } };
+        for (const type of ['image/png', 'image/jpeg'] as const) {
+          const image = await host.capture(doc, width, height, type);
+          if (image.length <= MAX_CAPTURE_CHARS) return { afbeelding: image, breedte: width, hoogte: height, origineel: { breedte: doc.width, hoogte: doc.height } };
+        }
       }
       throw new Error('te_groot: de vastlegging past niet');
     },
@@ -244,12 +254,4 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       return call;
     },
   };
-}
-
-/** Put `window.__OPDS_APP__` in place; only in the browser build, not under Tauri. Returns the cleanup. */
-export function installSiteAppTools(host: PaintHost, target: Window & { __OPDS_APP__?: SiteAppTools } = window): () => void {
-  if ('__TAURI_INTERNALS__' in target) return () => {};
-  const app = createSiteAppTools(host);
-  target.__OPDS_APP__ = app;
-  return () => { if (target.__OPDS_APP__ === app) delete target.__OPDS_APP__; };
 }

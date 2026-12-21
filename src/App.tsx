@@ -3,20 +3,24 @@ import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, 
 import TitleBar from './components/TitleBar';
 import { releaseVersion } from './version';
 import { rasterIfcx, encodeRasterIfcx, readRasterIfcx } from '../shared/ifcx';
-import Dialog from './components/Dialog';
+import Dialog, { formActions } from './components/Dialog';
 import RibbonGroup from './components/ribbon/RibbonGroup';
 import RibbonTab from './components/ribbon/RibbonTab';
 import RibbonMenu from './components/ribbon/RibbonMenu';
 import { documentSchema, newDocument, drawOperation, type PaintDocument, type Operation, type Point } from '../shared/document';
 import { renderDocument } from './render';
-import { draftStore, saveFile, isDesktop } from './storage';
+import { draftStore, saveFile, isDesktop, readSetting, writeSetting } from './storage';
 import { labels, type Label } from './labels';
 import { operationBounds, transformedOperation, type Matrix, type Bounds } from '../shared/geometry';
 import { transformDocument, filterDocument, type TransformAction, type FilterKind } from './documentCommands';
 import { documentSvg } from '../shared/svg';
 import type { Adjustments } from '../shared/adjustments';
 import { decodeFile, bytesToDataUrl, supportedFormats, imageFileAccept } from './images';
-import { installSiteAppTools, type PaintHost } from './siteAppTools';
+import type { PaintHost } from './siteAppTools';
+import { installSiteAppTools } from './supercloud/appTools';
+import { HOST_PREFERENCES, waitForHost, hostLanguage, hostTheme, type SiteHost } from './supercloud/host';
+import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersion, saveAs as saveAsInDocs, hostErrorMessage, type DocsFile, type DocsFormat, type SaveOutcome } from './supercloud/docs';
+import { isPlatformBuild, publicAsset } from './supercloud/platform';
 
 type Tool = Exclude<Operation['type'], 'image'> | 'picker' | 'crop' | 'select';
 const tools: { id: Tool; key: string; icon: ComponentType<{ size?: number }> }[] = [
@@ -36,7 +40,7 @@ const themes = [['light', 'light'], ['dark', 'dark'], ['blueprint', 'blueprint']
 type Theme = typeof themes[number][0];
 const legacyThemes: Record<string, Theme> = { forge: 'dark', openaec: 'dark', contrast: 'high-contrast-dark' };
 function savedTheme(): Theme {
-  const saved = localStorage.getItem('paint-theme') || 'light';
+  const saved = readSetting('paint-theme') || 'light';
   return themes.some(([id]) => id === saved) ? saved as Theme : legacyThemes[saved] ?? 'light';
 }
 
@@ -44,7 +48,7 @@ export default function App() {
   const [doc, setDoc] = useState<PaintDocument>(() => newDocument());
   const [past, setPast] = useState<PaintDocument[]>([]), [future, setFuture] = useState<PaintDocument[]>([]);
   const [tool, setTool] = useState<Tool>('brush'), [color, setColor] = useState('#36363e'), [size, setSize] = useState(8), [opacity, setOpacity] = useState(100), [filled, setFilled] = useState(false);
-  const [language, setLanguage] = useState<'en' | 'nl'>(() => localStorage.getItem('paint-language') === 'en' ? 'en' : 'nl');
+  const [language, setLanguage] = useState<'en' | 'nl'>(() => readSetting('paint-language') === 'en' ? 'en' : 'nl');
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const t = useCallback((key: Label) => labels[language][key], [language]);
   const [tab, setTab] = useState('home'), [fileOpen, setFileOpen] = useState(false), [modal, setModal] = useState('');
@@ -62,12 +66,17 @@ export default function App() {
   const objectDrag=useRef<{indices:number[];at:Point;operations:Operation[];bounds:Bounds;resize:boolean;next:Operation[]}|null>(null);
   const canvas = useRef<HTMLCanvasElement>(null), preview = useRef<HTMLCanvasElement>(null), workspace = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), projectInput = useRef<HTMLInputElement>(null);
   const gesture = useRef<Operation | null>(null), ready = useRef(false);
+  // The SuperCloud workplace (src/supercloud): the host, the open file from Docs and the document as last opened or saved there.
+  const [docsHost, setDocsHost] = useState<SiteHost | null>(null), [docsFile, setDocsFile] = useState<DocsFile | null>(null), [docsSavedDoc, setDocsSavedDoc] = useState<PaintDocument | null>(null);
+  const [docsList, setDocsList] = useState<{ id: string; name: string; modified: string }[] | null>(null), [saveAsName, setSaveAsName] = useState(''), [saveAsFormat, setSaveAsFormat] = useState<DocsFormat>('png');
+  const docsDirty = docsHost !== null && docsSavedDoc !== doc;
 
   const notify = useCallback((message: string) => setToast(message), []);
   const fail = useCallback((error: unknown) => notify(error instanceof Error ? error.message : String(error)), [notify]);
   const commit = useCallback((next: PaintDocument) => {
     const parsed = documentSchema.parse(next);
     setPast(history => [...history.slice(-39), doc]); setFuture([]); setDoc(parsed);
+    return parsed;
   }, [doc]);
   const add = useCallback((op: Operation) => {
     const next={...doc,operations:[...doc.operations,op]};
@@ -84,8 +93,8 @@ export default function App() {
   }, [doc, future]);
   // The assistant of the site edits this document (siteAppTools.ts, browser build only). Its calls can follow each
   // other before React renders, so the host keeps the latest document and history in a ref.
-  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded });
-  live.current = { doc, past, future, tool, color, size, opacity, filled, busy, loaded };
+  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty });
+  live.current = { doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty };
   useEffect(() => {
     const host: PaintHost = {
       document: () => live.current.doc,
@@ -107,18 +116,26 @@ export default function App() {
       settings: () => ({ tool: live.current.tool, color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled }),
       busy: () => live.current.busy || !live.current.loaded,
       render: renderDocument,
-      async capture(document, width, height) {
+      async capture(document, width, height, type = 'image/png') {
         const rendered = await renderDocument(document), small = window.document.createElement('canvas');
         small.width = width; small.height = height;
-        const ctx = small.getContext('2d')!; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(rendered, 0, 0, width, height);
-        return small.toDataURL('image/png');
+        const ctx = small.getContext('2d')!; ctx.imageSmoothingQuality = 'high';
+        if (type === 'image/jpeg') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, width, height); }
+        ctx.drawImage(rendered, 0, 0, width, height);
+        return small.toDataURL(type, 0.8);
+      },
+      file() {
+        const { docsFile: open, docsDirty: dirty } = live.current;
+        return open && { naam: open.file.name, versie: open.file.version, alleenLezen: open.readOnly, nietOpgeslagen: dirty };
       },
     };
     return installSiteAppTools(host);
   }, []);
   useEffect(() => {
     let active = true;
-    draftStore().then(saved => { if (saved && active) setDoc(saved); }).catch(fail).finally(() => { if (active) setLoaded(true); });
+    // The workplace frame has no IndexedDB: Docs keeps the work there, so there is no draft and no message about it.
+    if (isPlatformBuild) setLoaded(true);
+    else draftStore().then(saved => { if (saved && active) setDoc(saved); }).catch(fail).finally(() => { if (active) setLoaded(true); });
     if (isDesktop()) import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().show()).catch(fail);
     return () => { active = false; };
   }, [fail]);
@@ -148,15 +165,36 @@ export default function App() {
     }).catch(fail);
     return () => { active = false; unlisten?.(); };
   }, [loaded, fail]);
+  const openDocsFileHandler = useRef(openDocsFile);
+  openDocsFileHandler.current = openDocsFile;
+  // The SuperCloud workplace: wait for the host (only the platform build waits), take its language and theme, and open
+  // the file the user started Paint with.
+  useEffect(() => {
+    if (!loaded) return;
+    let active = true, onPreferences: (() => void) | undefined;
+    const applyPreferences = (host: SiteHost) => {
+      const nextLanguage = hostLanguage(host.taal), nextTheme = hostTheme(host.thema);
+      if (nextLanguage) setLanguage(nextLanguage);
+      if (nextTheme) setTheme(nextTheme);
+    };
+    waitForHost(isPlatformBuild ? 3000 : 0).then(async host => {
+      if (!host || !active) return;
+      setDocsHost(host); applyPreferences(host);
+      onPreferences = () => applyPreferences(host);
+      window.addEventListener(HOST_PREFERENCES, onPreferences);
+      if (host.initialFileId) await openDocsFileHandler.current(host, host.initialFileId);
+    }).catch(fail);
+    return () => { active = false; if (onPreferences) window.removeEventListener(HOST_PREFERENCES, onPreferences); };
+  }, [loaded, fail]);
   useEffect(() => {
     if (isDesktop()) import('@tauri-apps/api/window').then(({getCurrentWindow}) => getCurrentWindow().setTitle(`${doc.name} — OpenAEC Paint Studio`)).catch(fail);
   }, [doc.name, fail]);
   useEffect(() => {
     document.documentElement.dataset.oaTheme = theme; document.documentElement.lang = language;
-    localStorage.setItem('paint-theme', theme); localStorage.setItem('paint-language', language);
+    writeSetting('paint-theme', theme); writeSetting('paint-language', language);
   }, [theme, language]);
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || isPlatformBuild) return;
     setDraftStatus('saving');
     const timer = setTimeout(() => { draftStore(doc).then(() => setDraftStatus('saved')).catch(() => setDraftStatus('draftFailed')); }, 500);
     return () => clearTimeout(timer);
@@ -173,20 +211,51 @@ export default function App() {
   }, [doc, transient, fail, displayScale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 5000); return () => clearTimeout(timer); }, [toast]);
 
-  const save = useCallback(async () => {
-    try {
+  /** The document as a file: the exports and Docs use the same bytes. */
+  const encode = useCallback(async (format: DocsFormat | 'ifcxb'): Promise<Blob> => {
+    if (format === 'ifcx' || format === 'ifcxb') {
       const image = await renderDocument(doc);
-      const blob = await encodeRasterIfcx(rasterIfcx(doc.name,doc.width,doc.height,image.toDataURL('image/png')));
-      if (await saveFile(`${doc.name}.ifcx`, blob, 'ifcx')) notify(t('projectSaved'));
+      return encodeRasterIfcx(rasterIfcx(doc.name, doc.width, doc.height, image.toDataURL('image/png')), format === 'ifcxb');
+    }
+    if (format === 'svg') {
+      let output = doc; const lastFill = doc.operations.findLastIndex(op => op.type === 'fill');
+      if (lastFill >= 0) { const prefix = await renderDocument({ ...doc, background: 'transparent', operations: doc.operations.slice(0, lastFill + 1) }); output = { ...doc, operations: [{ type: 'image', data: prefix.toDataURL('image/png'), sourceSize: { width: doc.width, height: doc.height } }, ...doc.operations.slice(lastFill + 1)] }; }
+      return new Blob([documentSvg(output)], { type: 'image/svg+xml' });
+    }
+    const image = await renderDocument(format === 'jpeg' ? { ...doc, background: doc.background === 'transparent' ? '#ffffff' : doc.background } : doc);
+    return new Promise<Blob>((resolve, reject) => image.toBlob(value => value ? resolve(value) : reject(new Error('Export failed')), `image/${format}`, .94));
+  }, [doc]);
+  const reportDocsSave = useCallback((outcome: SaveOutcome, saved: PaintDocument, asNewFile: boolean) => {
+    if (outcome.kind === 'download') { notify(`${t('docsDownloaded')} ${outcome.name}`); return; }
+    setDocsFile({ file: outcome.file, readOnly: false }); setDocsSavedDoc(saved);
+    if (outcome.copy) notify(`${t('docsCopy')} ${outcome.file.name}`);
+    else notify(asNewFile ? `${t('docsSavedAs')} ${outcome.file.name}` : t('docsSaved'));
+  }, [notify, t]);
+  const openSaveAs = useCallback(() => {
+    setSaveAsName((docsFile?.file.name ?? doc.name).replace(/\.(png|jpe?g|webp|svg|ifcxb?)$/i, ''));
+    setSaveAsFormat(formatOf(docsFile?.file.name ?? '') ?? 'png');
+    setFileOpen(false); setModal('saveAs');
+  }, [docsFile, doc.name]);
+  const save = useCallback(async () => {
+    if (docsHost) {
+      // In the workplace: a new version of the open file in Docs, in its own format; otherwise Save as.
+      if (!canSaveVersion(docsFile)) { openSaveAs(); return; }
+      const saving = doc;
+      setBusy(true);
+      try { reportDocsSave(await saveVersion(docsHost, docsFile, encode), saving, false); }
+      catch (error) { fail(hostErrorMessage(error)); }
+      finally { setBusy(false); }
+      return;
+    }
+    try {
+      if (await saveFile(`${doc.name}.ifcx`, await encode('ifcx'), 'ifcx')) notify(t('projectSaved'));
     } catch (error) { fail(error); }
-  }, [doc, fail, notify, t]);
+  }, [doc, docsHost, docsFile, encode, openSaveAs, reportDocsSave, fail, notify, t]);
   const exportPng = useCallback(async () => {
     try {
-      const rendered = await renderDocument(doc);
-      const blob = await new Promise<Blob>((resolve, reject) => rendered.toBlob(value => value ? resolve(value) : reject(new Error('PNG export failed')), 'image/png'));
-      if (await saveFile(`${doc.name}.png`, blob, 'png')) notify(t('exportDone'));
+      if (await saveFile(`${doc.name}.png`, await encode('png'), 'png')) notify(t('exportDone'));
     } catch (error) { fail(error); }
-  }, [doc, fail, notify, t]);
+  }, [doc, encode, fail, notify, t]);
   const fit = useCallback(() => {
     const box = workspace.current?.getBoundingClientRect();
     if (box) setZoom(Math.max(10, Math.min(400, Math.floor(Math.min((box.width - 48) / doc.width, (box.height - 112) / doc.height) * 100))));
@@ -274,8 +343,8 @@ export default function App() {
           clearPreview();
           setTool('select'); setSelection('all');
         }
-        if (key === 's') void save();
-        if (key === 'o') input.current?.click();
+        if (key === 's') { if (e.shiftKey && docsHost) openSaveAs(); else void save(); }
+        if (key === 'o') chooseFile();
         if (key === 'z') e.shiftKey ? redo() : undo();
         if (key === 'y') redo();
       } else {
@@ -286,7 +355,7 @@ export default function App() {
       }
     };
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
-  }, [save, undo, redo, modal, busy, selection,tool,commit,doc,size]);
+  }, [save, undo, redo, modal, busy, selection,tool,commit,doc,size,docsHost,openSaveAs]);
 
   function location(e: PointerEvent<HTMLCanvasElement>): Point {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -391,16 +460,7 @@ export default function App() {
   }
   async function exportOther(format:'svg'|'jpeg'|'webp'|'ifcx'|'ifcxb'){
     try{
-      let blob:Blob;
-      if(format==='ifcx'||format==='ifcxb'){
-        const image=await renderDocument(doc);
-        blob=await encodeRasterIfcx(rasterIfcx(doc.name,doc.width,doc.height,image.toDataURL('image/png')),format==='ifcxb');
-      }else if(format==='svg'){
-        let output=doc;const lastFill=doc.operations.findLastIndex(op=>op.type==='fill');
-        if(lastFill>=0){const prefix=await renderDocument({...doc,background:'transparent',operations:doc.operations.slice(0,lastFill+1)});output={...doc,operations:[{type:'image',data:prefix.toDataURL('image/png'),sourceSize:{width:doc.width,height:doc.height}},...doc.operations.slice(lastFill+1)]};}
-        blob=new Blob([documentSvg(output)],{type:'image/svg+xml'});
-      }else {const image=await renderDocument(format==='jpeg'?{...doc,background:doc.background==='transparent'?'#ffffff':doc.background}:doc);blob=await new Promise<Blob>((resolve,reject)=>image.toBlob(value=>value?resolve(value):reject(new Error('Export failed')),`image/${format}`,.94));}
-      await saveFile(`${doc.name}.${format==='jpeg'?'jpg':format}`,blob,format==='jpeg'?'jpg':format);
+      await saveFile(`${doc.name}.${format==='jpeg'?'jpg':format}`,await encode(format),format==='jpeg'?'jpg':format);
     }catch(error){fail(error);}
   }
   async function setVectorMode(enabled:boolean){
@@ -408,8 +468,9 @@ export default function App() {
     setBusy(true);try{const image=await renderDocument({...doc,background:'transparent'});commit({...doc,retainVectors:false,operations:doc.operations.length?[{type:'image',data:image.toDataURL('image/png'),sourceSize:{width:doc.width,height:doc.height}}]:[]});setSelection(null);}catch(error){fail(error);}finally{setBusy(false);}
   }
   async function showFormats(){setModal('formats');if(formats.length)return;setBusy(true);try{setFormats((await supportedFormats()).formats);}catch(error){fail(error);}finally{setBusy(false);}}
-  async function openFile(file?: File) {
-    if (!file) return;
+  /** Open an image or IFCX project; returns the new document, or null when nothing was opened. */
+  async function openFile(file?: File, confirmReplace = doc.operations.length > 0): Promise<PaintDocument | null> {
+    if (!file) return null;
     setBusy(true);
     try {
       if (file.size > 64_000_000) throw new Error('File exceeds 64 MB');
@@ -426,10 +487,33 @@ export default function App() {
         next=documentSchema.parse(next);
         if(decoded.original.width!==decoded.width||decoded.original.height!==decoded.height)notify(`${decoded.original.width} × ${decoded.original.height} → ${decoded.width} × ${decoded.height} px`);
       }
-      if (doc.operations.length && !window.confirm(t('replaceConfirm'))) return;
-      commit(next); setRemote(null); notify(t('opened'));
-    } catch (error) { fail(error); }
+      if (confirmReplace && !window.confirm(t('replaceConfirm'))) return null;
+      const opened = commit(next); setRemote(null); notify(t('opened'));
+      return opened;
+    } catch (error) { fail(error); return null; }
     finally { setBusy(false); if (input.current) input.current.value = ''; if (projectInput.current) projectInput.current.value = ''; }
+  }
+  async function openDocsFile(host: SiteHost, id: string, version?: string | number) {
+    try {
+      const opened = await openFromDocs(host, id, version);
+      const next = await openFile(new File([opened.bytes as BlobPart], opened.file.name), docsDirty && doc.operations.length > 0);
+      if (!next) return;
+      setDocsFile({ file: opened.file, readOnly: opened.readOnly }); setDocsSavedDoc(next); setModal('');
+      notify(opened.readOnly ? t('docsReadOnly') : `${t('docsOpened')}: ${opened.file.name}`);
+    } catch (error) { fail(hostErrorMessage(error)); }
+  }
+  async function showDocsOpen() {
+    if (!docsHost) return;
+    setFileOpen(false); setDocsList(null); setModal('docsOpen');
+    try { setDocsList(await docsHost.list()); } catch (error) { setModal(''); fail(hostErrorMessage(error)); }
+  }
+  async function submitSaveAs() {
+    if (!docsHost) return;
+    const saving = doc;
+    setBusy(true);
+    try { const outcome = await saveAsInDocs(docsHost, saveAsName, saveAsFormat, encode); setModal(''); reportDocsSave(outcome, saving, true); }
+    catch (error) { fail(hostErrorMessage(error)); }
+    finally { setBusy(false); }
   }
   async function api(path: string, method = 'GET', body?: unknown) {
     const response = await fetch(apiBase + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
@@ -451,9 +535,14 @@ export default function App() {
       }
     } catch (error) { fail(error); } finally { setApiBusy(false); }
   }
-  const chooseFile = () => { input.current?.click(); setFileOpen(false); };
+  function chooseFile() { if (docsHost) void showDocsOpen(); else { input.current?.click(); setFileOpen(false); } }
   const actionNew = () => { setNewWidth(doc.width); setNewHeight(doc.height); setModal('new'); setFileOpen(false); };
   const safeZoom = (value: number) => setZoom(Math.max(10, Math.min(400, value)));
+  // Forms run their action from the button or Enter: the workplace frame blocks form submission (Dialog.tsx).
+  const newForm = formActions(() => { try { if (doc.operations.length && !window.confirm(t('replaceConfirm'))) return; commit({ ...newDocument(newWidth, newHeight, newName), background: newBackground }); setRemote(null); setModal(''); } catch (error) { fail(error); } });
+  const resizeForm = formActions(() => void transform('resize'));
+  const saveAsForm = formActions(() => void submitSaveAs());
+  const status: Label = docsHost ? (docsFile ? (docsFile.readOnly ? 'docsReadOnly' : docsDirty ? 'docsUnsaved' : 'docsUpToDate') : 'docsNoFile') : isPlatformBuild ? 'ready' : draftStatus;
   const selectedOperation=typeof selection==='number'?(transient??doc).operations[selection]:undefined;
   const selectedBounds=tool==='select'?(selection==='all'?allBounds(transient??doc):selectedOperation?boundsFor(selectedOperation):null):null;
   return <div className={`studio ${focus?'focus-mode':''}`} aria-busy={busy}>
@@ -462,7 +551,7 @@ export default function App() {
     <input ref={projectInput} type="file" accept=".ifcx,.ifcxb" hidden onChange={e => void openFile(e.target.files?.[0])}/>
     <nav className="ribbon-tabs" aria-label="Ribbon">
       <RibbonTab label={t('file')} isFileTab onClick={() => setFileOpen(!fileOpen)}/>
-      {(['home', 'image', 'view', 'automation'] as const).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => { setTab(id); setFileOpen(false); }}/>) }
+      {(['home', 'image', 'view', 'automation'] as const).filter(id => id !== 'automation' || !isPlatformBuild).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => { setTab(id); setFileOpen(false); }}/>) }
       <span className="ribbon-hint">{t('about')}</span>
     </nav>
     <section className={`paint-ribbon ${tab==='home'?'home-ribbon':''}`} aria-label={t(tab as 'home' | 'image' | 'view' | 'automation')}>
@@ -504,10 +593,10 @@ export default function App() {
       </>}
       {tab === 'image' && <RibbonGroup label={t('image')}><Action icon={Crop} label={t('crop')} onClick={() => { setTool('crop'); notify(t('cropHint')); }} active={tool === 'crop'}/><Action icon={Scaling} label={t('resize')} onClick={() => { setNewWidth(doc.width); setNewHeight(doc.height); setModal('resize'); }}/><Action icon={RotateCw} label={t('rotate')} onClick={() => void transform('rotate')}/><Action icon={FlipHorizontal2} label={t('flip')} onClick={() => void transform('flip')}/><Action icon={FlipVertical2} label={t('flipVertical')} onClick={() => void transform('flipVertical')}/><Action icon={RotateCcw} label={t('rotateLeft')} onClick={() => void transform('rotateLeft')}/><Action icon={Contrast} label={t('grayscale')} onClick={()=>void filterImage('grayscale')}/><Action icon={Blend} label={t('invert')} onClick={()=>void filterImage('invert')}/><Action icon={SlidersHorizontal} label={t('adjustments')} onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}/></RibbonGroup>}
       {tab === 'view' && <><RibbonGroup label={t('zoom')}><Action icon={ZoomOut} label="−" onClick={() => safeZoom(zoom - 25)}/><Action icon={ZoomIn} label="+" onClick={() => safeZoom(zoom + 25)}/><Action icon={Scan} label={t('fit')} onClick={fit}/><Action icon={ImageIcon} label={t('actual')} onClick={() => setZoom(100)}/></RibbonGroup><RibbonGroup label={t('canvas')}><Action icon={Grid2X2} label={t('grid')} onClick={() => setGrid(!grid)} active={grid}/></RibbonGroup></>}
-      {tab === 'automation' && <><RibbonGroup label="API · MCP"><Action icon={Plug} label={t('connect')} onClick={() => setModal('api')}/><Action icon={Upload} label={t('push')} onClick={() => token ? void apiAction('push') : setModal('api')} disabled={apiBusy}/><Action icon={ArrowDownToLine} label={t('pull')} onClick={() => setModal('api')}/></RibbonGroup><p className="automation-hint">REST API · 127.0.0.1:47831<br/>MCP · stdio · <code>pnpm mcp</code></p></>}
+      {tab === 'automation' && !isPlatformBuild && <><RibbonGroup label="API · MCP"><Action icon={Plug} label={t('connect')} onClick={() => setModal('api')}/><Action icon={Upload} label={t('push')} onClick={() => token ? void apiAction('push') : setModal('api')} disabled={apiBusy}/><Action icon={ArrowDownToLine} label={t('pull')} onClick={() => setModal('api')}/></RibbonGroup><p className="automation-hint">REST API · 127.0.0.1:47831<br/>MCP · stdio · <code>pnpm mcp</code></p></>}
     </section>
-    {fileOpen && <div className="backstage"><header><img src="/brand/openaec-symbol-transparent.svg" alt=""/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions"><Action icon={FilePlus2} label={t('new')} onClick={actionNew}/><Action icon={FolderOpen} label={t('open')} onClick={chooseFile}/><Action icon={FolderOpen} label={language==='nl'?'IFCX openen':'Open IFCX'} onClick={()=>{projectInput.current?.click();setFileOpen(false);}}/><Action icon={Save} label={t('save')} onClick={() => { void save(); setFileOpen(false); }}/><Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportOther('svg')}/><Action icon={Download} label="IFCX (raster)" onClick={()=>void exportOther('ifcx')}/><Action icon={Download} label="IFCXB (raster)" onClick={()=>void exportOther('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportOther('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportOther('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><small>{t('about')}</small></div>}
-    <div className="document-bar"><div className="document-tab"><ImageIcon size={14}/><span>{doc.name}.ifcx</span><span className="tab-dot" title={t(draftStatus)}/></div><button onClick={actionNew} title={t('new')} aria-label={t('new')}>+</button><span className="workspace-label">{t('local')}</span></div>
+    {fileOpen && <div className="backstage"><header><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions"><Action icon={FilePlus2} label={t('new')} onClick={actionNew}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={chooseFile}/>{!docsHost && <Action icon={FolderOpen} label={language==='nl'?'IFCX openen':'Open IFCX'} onClick={()=>{projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void save(); setFileOpen(false); }}/>{docsHost && <Action icon={Save} label={t('saveAs')} onClick={openSaveAs}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportOther('svg')}/><Action icon={Download} label="IFCX (raster)" onClick={()=>void exportOther('ifcx')}/><Action icon={Download} label="IFCXB (raster)" onClick={()=>void exportOther('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportOther('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportOther('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><small>{t('about')}</small></div>}
+    <div className="document-bar"><div className="document-tab"><ImageIcon size={14}/><span>{docsHost ? docsFile?.file.name ?? doc.name : `${doc.name}.ifcx`}</span><span className="tab-dot" title={t(status)}/></div><button onClick={actionNew} title={t('new')} aria-label={t('new')}>+</button><span className="workspace-label">{docsHost ? t('docs') : t('local')}</span></div>
     <div className="work-area">
 
       <main ref={workspace} className="canvas-workspace">
@@ -525,17 +614,19 @@ export default function App() {
       {inspectorOpen&&<aside className="inspector"><div className="panel-heading">{t('properties')}<span>01</span></div>
         <section className="inspector-section"><h3>{t('canvas')}</h3><div className="dimension-pair"><div><small>{t('width')}</small><strong>{doc.width} <em>px</em></strong></div><span>×</span><div><small>{t('height')}</small><strong>{doc.height} <em>px</em></strong></div></div></section>
         <div className="panel-heading history-heading"><span><Clock3 size={14}/>{t('history')}</span><b>{doc.operations.length}</b></div><div className="history-list">{!doc.operations.length ? <div className="empty-history"><Paintbrush size={26}/><strong>{t('noHistory')}</strong><p>{t('historyHint')}</p></div> : [...doc.operations].reverse().slice(0, 40).map((op, i) => <div className={`history-item ${i === 0 ? 'latest' : ''}`} key={`${doc.operations.length - i}-${op.type}`}><span className="history-number">{String(doc.operations.length - i).padStart(2, '0')}</span><span>{op.type === 'image' ? t('image') : t(op.type)}</span>{i === 0 && <Check size={13}/>}</div>)}</div>
-        <footer className="inspector-footer"><img src="/brand/openaec-symbol-transparent.svg" alt=""/><span>Own your tools.<small>OpenAEC Foundation</small></span></footer>
+        <footer className="inspector-footer"><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><span>Own your tools.<small>OpenAEC Foundation</small></span></footer>
       </aside>}
     </div>
-    <footer className="statusbar"><span className="status-dot"/><span title={t(draftStatus)}>{t(draftStatus)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={fit} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => safeZoom(zoom - 10)} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => setZoom(+e.target.value)}/><button onClick={() => safeZoom(zoom + 10)} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => setZoom(100)}>{zoom}%</button></footer>
+    <footer className="statusbar"><span className="status-dot"/><span title={t(status)}>{t(status)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={fit} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => safeZoom(zoom - 10)} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => setZoom(+e.target.value)}/><button onClick={() => safeZoom(zoom + 10)} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => setZoom(100)}>{zoom}%</button></footer>
     {busy&&<div className="processing-indicator" role="status"><span/>{t('processing')}</div>}
     {toast && <div role="status" className="toast">{toast}<button onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
-    <Dialog title={t('new')} open={modal === 'new'} close={() => setModal('')}><form onSubmit={e => { e.preventDefault(); try { if (doc.operations.length && !window.confirm(t('replaceConfirm'))) return; commit({ ...newDocument(newWidth, newHeight, newName), background: newBackground }); setRemote(null); setModal(''); } catch (error) { fail(error); } }}><label>{t('name')}<input required maxLength={120} value={newName} onChange={e => setNewName(e.target.value)}/></label><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><div className="presets">{[[1200, 800], [1920, 1080], [1024, 1024], [800, 600]].map(([w, h]) => <button type="button" key={w} onClick={() => { setNewWidth(w); setNewHeight(h); }}>{w} × {h}</button>)}</div><label>{t('background')}<select value={newBackground} onChange={e => setNewBackground(e.target.value)}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option></select></label><button className="primary" type="submit">{t('create')}</button></form></Dialog>
-    <Dialog title={t('resize')} open={modal === 'resize'} close={() => setModal('')}><form onSubmit={e => { e.preventDefault(); void transform('resize'); }}><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><button className="primary" type="submit">{t('apply')}</button></form></Dialog>
+    <Dialog title={t('new')} open={modal === 'new'} close={() => setModal('')}><form {...newForm.form}><label>{t('name')}<input required maxLength={120} value={newName} onChange={e => setNewName(e.target.value)}/></label><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><div className="presets">{[[1200, 800], [1920, 1080], [1024, 1024], [800, 600]].map(([w, h]) => <button type="button" key={w} onClick={() => { setNewWidth(w); setNewHeight(h); }}>{w} × {h}</button>)}</div><label>{t('background')}<select value={newBackground} onChange={e => setNewBackground(e.target.value)}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option></select></label><button className="primary" {...newForm.submit}>{t('create')}</button></form></Dialog>
+    <Dialog title={t('resize')} open={modal === 'resize'} close={() => setModal('')}><form {...resizeForm.form}><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><button className="primary" {...resizeForm.submit}>{t('apply')}</button></form></Dialog>
     <Dialog title={t('adjustments')} open={modal==='adjust'} close={()=>setModal('')}><p>{t('vectorHint')}</p>{(['brightness','contrast','saturation'] as const).map(key=><label key={key}>{t(key==='contrast'?'contrastValue':key)} <span>{corrections[key]}</span><input type="range" min={key==='saturation'?0:-100} max={key==='saturation'?200:100} value={corrections[key]} onChange={e=>setCorrections(value=>({...value,[key]:+e.target.value}))}/></label>)}<button className="primary" onClick={()=>void filterImage('adjust')}>{t('apply')}</button></Dialog>
     <Dialog title={t('formats')} open={modal==='formats'} close={()=>setModal('')}><p>PNG · JPEG · GIF · WebP · BMP · TIFF · HEIC / HEIF · AVIF · PSD · SVG · ICO · TGA · JPEG XL · JPEG 2000 · EXR · RAW</p><p>{language==='nl'?'Bij animaties en bestanden met meerdere pagina’s wordt het eerste beeld geopend. Grote afbeeldingen worden passend gemaakt.':'Animations and multipage files open as a single first frame. Large images are scaled to fit.'}</p><div className="format-list">{formats.map(item=><span key={item.format} title={item.description}>{item.format}</span>)}</div></Dialog>
-    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><p>{t('help')}</p><p>Ctrl+S · Ctrl+O · Ctrl+Z · Ctrl+Shift+Z<br/>Shift: 45° / 1:1 · [ / ]: {t('size')}</p><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('about')}</p><a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a></div></Dialog>
-    <Dialog title="API · MCP" open={modal === 'api'} close={() => setModal('')}><p>{t('apiHint')}</p><code>{apiBase}</code><label>{t('token')}<input type="password" autoComplete="off" value={token} onChange={e => { setToken(e.target.value); setRemote(null); }}/></label><div className="form-row"><button className="wide-button" disabled={apiBusy || !token} onClick={() => void apiAction('list')}>{t('connect')}</button><button className="primary" disabled={apiBusy || !token} onClick={() => void apiAction('push')}>{t('push')}</button></div><label>{t('documentId')}<input value={remoteId} onChange={e => setRemoteId(e.target.value)}/></label>{remoteList.length > 0 && <select aria-label={t('project')} onChange={e => setRemoteId(e.target.value)} value={remoteId}><option value="">—</option>{remoteList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>}<button className="wide-button" disabled={apiBusy || !token || !remoteId} onClick={() => void apiAction('pull')}>{t('pull')}</button>{remote && <small>{remote.id} · revision {remote.revision}</small>}</Dialog>
+    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><p>{t('help')}</p><p>Ctrl+S · Ctrl+O · Ctrl+Z · Ctrl+Shift+Z<br/>Shift: 45° / 1:1 · [ / ]: {t('size')}</p><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('about')}</p>{isPlatformBuild ? <span>OpenAEC-Blueprint · CC BY-SA 4.0</span> : <a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a>}</div></Dialog>
+    <Dialog title={t('docsOpen')} open={modal === 'docsOpen'} close={() => setModal('')}>{docsList === null ? <p>{t('docsLoading')}</p> : docsList.length === 0 ? <p>{t('docsEmpty')}</p> : <div className="docs-list">{docsList.map(item => <button key={item.id} className="wide-button" onClick={() => { if (docsHost) void openDocsFile(docsHost, item.id); }}><span>{item.name}</span><small>{item.modified}</small></button>)}</div>}</Dialog>
+    <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>
+    {!isPlatformBuild && <Dialog title="API · MCP" open={modal === 'api'} close={() => setModal('')}><p>{t('apiHint')}</p><code>{apiBase}</code><label>{t('token')}<input type="password" autoComplete="off" value={token} onChange={e => { setToken(e.target.value); setRemote(null); }}/></label><div className="form-row"><button className="wide-button" disabled={apiBusy || !token} onClick={() => void apiAction('list')}>{t('connect')}</button><button className="primary" disabled={apiBusy || !token} onClick={() => void apiAction('push')}>{t('push')}</button></div><label>{t('documentId')}<input value={remoteId} onChange={e => setRemoteId(e.target.value)}/></label>{remoteList.length > 0 && <select aria-label={t('project')} onChange={e => setRemoteId(e.target.value)} value={remoteId}><option value="">—</option>{remoteList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>}<button className="wide-button" disabled={apiBusy || !token || !remoteId} onClick={() => void apiAction('pull')}>{t('pull')}</button>{remote && <small>{remote.id} · revision {remote.revision}</small>}</Dialog>}
   </div>;
 }

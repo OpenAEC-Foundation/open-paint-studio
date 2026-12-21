@@ -10,18 +10,21 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 3020 --strictPort",
     "build": "tsc --noEmit && vite build && pnpm build:services",
+    "build:platform": "tsc --noEmit && vite build --mode platform",
     "build:services": "tsc -p tsconfig.services.json",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "api": "tsx services/api.ts",
     "mcp": "tsx services/mcp.ts",
     "test": "tsx --test tests/*.test.ts",
     "test:ui": "playwright test",
+    "test:werkplek": "playwright test -c playwright.werkplek.config.ts",
     "tauri": "tauri",
     "desktop:build": "tauri build",
     "sign": "node scripts/sign.mjs",
     "verify": "node scripts/verify.mjs",
     "sync:blueprint": "node scripts/sync-blueprint.mjs",
-    "check:blueprint": "node scripts/sync-blueprint.mjs --check"
+    "check:blueprint": "node scripts/sync-blueprint.mjs --check",
+    "tools:manifest": "tsx scripts/write-mcp-tools.ts"
   },
   "dependencies": {
     "@imagemagick/magick-wasm": "0.0.44",

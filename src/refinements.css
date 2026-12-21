@@ -25,3 +25,9 @@
 .focus-mode .paint-ribbon.home-ribbon{display:none}
 
 .canvas-scroll.panning,.canvas-scroll.panning *{cursor:grabbing!important;user-select:none}
+
+/* Open from Docs (SuperCloud workplace) */
+.docs-list { display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
+.docs-list button { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; text-align: left; }
+.docs-list small { color: var(--oa-text-secondary); white-space: nowrap; }
+.save-as-footer{display:flex;align-items:center;justify-content:space-between;gap:16px}.save-as-footer small{color:var(--oa-text-secondary);overflow-wrap:anywhere}
