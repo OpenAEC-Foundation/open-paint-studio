@@ -32,6 +32,8 @@ async function startWith(page: Page, options: { taal?: string; thema?: string; f
     consoleErrors.length = 0;
     page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
     page.on('pageerror', error => consoleErrors.push(error.message));
+    // "Failed to load resource" does not say which; name the address.
+    page.on('response', response => { if (response.status() >= 400) consoleErrors.push(`${response.status()} ${response.url()}`); });
   }
   await page.goto('/');
   const id = options.file ? await page.evaluate(([name, w, h, color, type]) => window.werkplek.addImage(name, w, h, color, type), options.file) : undefined;
