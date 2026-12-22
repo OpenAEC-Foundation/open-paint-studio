@@ -18,6 +18,7 @@ export const labels = {
     saveAs: 'Save as', docsSave: 'Save', fileFormat: 'Format', docs: 'Docs', docsOpen: 'Open from Docs', docsLoading: 'Loading the files…', docsEmpty: 'No Paint files in this folder yet.',
     docsSaved: 'Saved as a new version in Docs', docsSavedAs: 'Saved in Docs:', docsCopy: 'Someone else saved first. Your work is saved as a copy:', docsDownloaded: 'There is no place for it in Docs, so it was downloaded:',
     docsReadOnly: 'Read-only: use Save as', docsUnsaved: 'Unsaved changes', docsUpToDate: 'Saved in Docs', docsNoFile: 'Not saved in Docs yet', docsOpened: 'Opened from Docs',
+    openIfcx: 'Open IFCX', schemaVersion: 'IFCX schema version', schemaUnknown: 'Not recorded in this file',
   },
   nl: {
     select: 'Objecten selecteren', retainVectors: 'Vectorobjecten behouden', vectorHint: 'Vormen en tekst blijven bewerkbaar. Selecteer om te verplaatsen; sleep de hoek om te schalen. Rasterfilters maken de afbeelding plat.', exportSvg: 'SVG exporteren', rotateLeft: 'Links draaien', flipVertical: 'Verticaal spiegelen', adjustments: 'Kleurcorrecties', grayscale: 'Grijswaarden', invert: 'Kleuren omkeren', sepia: 'Sepia', brightness: 'Helderheid', contrastValue: 'Contrast', saturation: 'Verzadiging', formats: 'Ondersteunde formaten', processing: 'Afbeelding verwerken…', textDone: 'Tekst toepassen', objectApply: 'Toepassen op object', deleteObject: 'Object verwijderen', fullscreen: 'Focusmodus', image: 'Afbeelding', resize: 'Formaat wijzigen', rotate: '90° draaien', flip: 'Horizontaal spiegelen', crop: 'Bijsnijden', cropHint: 'Sleep een rechthoek om de afbeelding bij te snijden. Ongedaan maken herstelt het origineel.', apply: 'Toepassen', file: 'Bestand', home: 'Start', view: 'Beeld', automation: 'Automatisering', new: 'Nieuw canvas', open: 'Openen', save: 'IFCX opslaan', export: 'PNG exporteren',
@@ -38,6 +39,7 @@ export const labels = {
     saveAs: 'Opslaan als', docsSave: 'Opslaan', fileFormat: 'Formaat', docs: 'Docs', docsOpen: 'Openen uit Docs', docsLoading: 'Bestanden laden…', docsEmpty: 'Nog geen Paint-bestanden in deze map.',
     docsSaved: 'Opgeslagen als nieuwe versie in Docs', docsSavedAs: 'Opgeslagen in Docs:', docsCopy: 'Iemand anders sloeg eerder op. Je werk staat in een kopie:', docsDownloaded: 'Er is in Docs geen plek voor, dus het is gedownload:',
     docsReadOnly: 'Alleen-lezen: gebruik Opslaan als', docsUnsaved: 'Niet-opgeslagen wijzigingen', docsUpToDate: 'Opgeslagen in Docs', docsNoFile: 'Nog niet in Docs opgeslagen', docsOpened: 'Geopend uit Docs',
+    openIfcx: 'IFCX openen', schemaVersion: 'IFCX-schemaversie', schemaUnknown: 'Niet vastgelegd in dit bestand',
   },
 } as const;
 export type Label = keyof typeof labels.en;

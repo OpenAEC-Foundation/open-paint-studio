@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { schemaUri, schemaVersion } from '../../shared/schema';
 
 // The platform build in a frame with sandbox="allow-scripts allow-downloads allow-modals" (no allow-same-origin) and
 // the host's CSP, with a fake SuperCloud around it (server.mjs, gast.js, brug.js): issue #4 and the check in
@@ -130,7 +131,9 @@ test('Save as writes another format or the project as .ifcx next to it; Ctrl+O o
   await expect(app.locator('.toast')).toContainText('Opgeslagen in Docs: ontwerp.ifcx');
   await expect(app.locator('.document-tab')).toContainText('ontwerp.ifcx');
   const project = await page.evaluate(() => window.werkplek.files().find(f => f.name === 'ontwerp.ifcx')!.id);
-  expect(JSON.parse(await page.evaluate(fileId => window.werkplek.text(fileId), project!))).toHaveProperty('header');
+  const written = JSON.parse(await page.evaluate(fileId => window.werkplek.text(fileId), project!));
+  expect(written.header.openaecSchema).toBe(schemaVersion);
+  expect(written.imports).toEqual([{ uri: schemaUri }]);
   // Save as again under a taken name: the host picks a free one.
   await press(page, 'Control+Shift+s');
   await dialog.getByLabel('Naam').fill('foto');
@@ -143,6 +146,12 @@ test('Save as writes another format or the project as .ifcx next to it; Ctrl+O o
   await expect(dialog).toContainText('Openen uit Docs');
   await expect(dialog.locator('.docs-list button')).toHaveCount(3);
   await dialog.getByRole('button', { name: /ontwerp\.ifcx/ }).click();
+  // The details of the chosen file; closing them returns to the list.
+  await expect(dialog).toContainText(`IFCX-schemaversie${schemaVersion}`);
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog.locator('.docs-list button')).toHaveCount(3);
+  await dialog.getByRole('button', { name: /ontwerp\.ifcx/ }).click();
+  await dialog.getByRole('button', { name: 'Openen', exact: true }).click();
   await expect(app.locator('.document-tab')).toContainText('ontwerp.ifcx');
   await expect(app.locator('.dimension-pair > div').first()).toContainText('80');
   await expect(app.locator('.statusbar')).toContainText('Opgeslagen in Docs');

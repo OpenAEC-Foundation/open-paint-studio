@@ -26,6 +26,11 @@
 
 .canvas-scroll.panning,.canvas-scroll.panning *{cursor:grabbing!important;user-select:none}
 
+/* Details of the IFCX file picked in the open window */
+.file-details { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0 0 16px; }
+.file-details dt { color: var(--oa-text-secondary); }
+.file-details dd { margin: 0; overflow-wrap: anywhere; }
+
 /* Open from Docs (SuperCloud workplace) */
 .docs-list { display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
 .docs-list button { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; text-align: left; }

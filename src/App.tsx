@@ -3,6 +3,7 @@ import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, 
 import TitleBar from './components/TitleBar';
 import { releaseVersion } from './version';
 import { rasterIfcx, encodeRasterIfcx, readRasterIfcx } from '../shared/ifcx';
+import { schemaVersion } from '../shared/schema';
 import Dialog, { formActions } from './components/Dialog';
 import RibbonGroup from './components/ribbon/RibbonGroup';
 import RibbonTab from './components/ribbon/RibbonTab';
@@ -19,7 +20,7 @@ import { decodeFile, bytesToDataUrl, supportedFormats, imageFileAccept } from '.
 import type { PaintHost } from './siteAppTools';
 import { installSiteAppTools } from './supercloud/appTools';
 import { HOST_PREFERENCES, waitForHost, hostLanguage, hostTheme, type SiteHost } from './supercloud/host';
-import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersion, saveAs as saveAsInDocs, hostErrorMessage, type DocsFile, type DocsFormat, type SaveOutcome } from './supercloud/docs';
+import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersion, saveAs as saveAsInDocs, hostErrorMessage, type DocsFile, type DocsFormat, type OpenedDocsFile, type SaveOutcome } from './supercloud/docs';
 import { isPlatformBuild, publicAsset } from './supercloud/platform';
 
 type Tool = Exclude<Operation['type'], 'image'> | 'picker' | 'crop' | 'select';
@@ -38,6 +39,7 @@ function Action({ icon: Icon, label, onClick, disabled, active }: { icon: Compon
 // The five OpenAEC-Blueprint themes (data-oa-theme). Themes saved before the Blueprint migration map to their counterpart.
 const themes = [['light', 'light'], ['dark', 'dark'], ['blueprint', 'blueprint'], ['high-contrast-dark', 'highContrastDark'], ['high-contrast-light', 'highContrastLight']] as const;
 type Theme = typeof themes[number][0];
+const asFile = (opened: OpenedDocsFile) => new File([opened.bytes as BlobPart], opened.file.name);
 const legacyThemes: Record<string, Theme> = { forge: 'dark', openaec: 'dark', contrast: 'high-contrast-dark' };
 function savedTheme(): Theme {
   const saved = readSetting('paint-theme') || 'light';
@@ -70,6 +72,8 @@ export default function App() {
   const [docsHost, setDocsHost] = useState<SiteHost | null>(null), [docsFile, setDocsFile] = useState<DocsFile | null>(null), [docsSavedDoc, setDocsSavedDoc] = useState<PaintDocument | null>(null);
   const [docsList, setDocsList] = useState<{ id: string; name: string; modified: string }[] | null>(null), [saveAsName, setSaveAsName] = useState(''), [saveAsFormat, setSaveAsFormat] = useState<DocsFormat>('png');
   const docsDirty = docsHost !== null && docsSavedDoc !== doc;
+  // The IFCX file picked in the open window, with what its details show; `docs` when it comes from Docs.
+  const [chosen, setChosen] = useState<{ file: File; width: number; height: number; schemaVersion?: string; docs?: OpenedDocsFile } | null>(null);
 
   const notify = useCallback((message: string) => setToast(message), []);
   const fail = useCallback((error: unknown) => notify(error instanceof Error ? error.message : String(error)), [notify]);
@@ -493,14 +497,36 @@ export default function App() {
     } catch (error) { fail(error); return null; }
     finally { setBusy(false); if (input.current) input.current.value = ''; if (projectInput.current) projectInput.current.value = ''; }
   }
-  async function openDocsFile(host: SiteHost, id: string, version?: string | number) {
+  /** A file picked in the open window: an IFCX file first shows its details, an image opens at once. */
+  async function pickFile(file?: File, docs?: OpenedDocsFile) {
+    if (!file) return;
+    if (!/\.ifcxb?$/i.test(file.name)) { await (docs ? showDocsFile(docs) : openFile(file)); return; }
+    setBusy(true);
     try {
-      const opened = await openFromDocs(host, id, version);
-      const next = await openFile(new File([opened.bytes as BlobPart], opened.file.name), docsDirty && doc.operations.length > 0);
-      if (!next) return;
-      setDocsFile({ file: opened.file, readOnly: opened.readOnly }); setDocsSavedDoc(next); setModal('');
-      notify(opened.readOnly ? t('docsReadOnly') : `${t('docsOpened')}: ${opened.file.name}`);
-    } catch (error) { fail(hostErrorMessage(error)); }
+      if (file.size > 64_000_000) throw new Error('File exceeds 64 MB');
+      const image = await readRasterIfcx(new Uint8Array(await file.arrayBuffer()));
+      setChosen({ file, width: image.width, height: image.height, schemaVersion: image.schemaVersion, docs }); setModal('openIfcx');
+    } catch (error) { fail(error); }
+    finally { setBusy(false); if (input.current) input.current.value = ''; if (projectInput.current) projectInput.current.value = ''; }
+  }
+  async function openChosen() {
+    if (!chosen) return;
+    if (chosen.docs) await showDocsFile(chosen.docs);
+    else if (await openFile(chosen.file)) setModal('');
+  }
+  async function pickDocsFile(host: SiteHost, id: string) {
+    try { const opened = await openFromDocs(host, id); await pickFile(asFile(opened), opened); }
+    catch (error) { fail(hostErrorMessage(error)); }
+  }
+  async function openDocsFile(host: SiteHost, id: string, version?: string | number) {
+    try { await showDocsFile(await openFromDocs(host, id, version)); }
+    catch (error) { fail(hostErrorMessage(error)); }
+  }
+  async function showDocsFile(opened: OpenedDocsFile) {
+    const next = await openFile(asFile(opened), docsDirty && doc.operations.length > 0);
+    if (!next) return;
+    setDocsFile({ file: opened.file, readOnly: opened.readOnly }); setDocsSavedDoc(next); setModal('');
+    notify(opened.readOnly ? t('docsReadOnly') : `${t('docsOpened')}: ${opened.file.name}`);
   }
   async function showDocsOpen() {
     if (!docsHost) return;
@@ -547,8 +573,8 @@ export default function App() {
   const selectedBounds=tool==='select'?(selection==='all'?allBounds(transient??doc):selectedOperation?boundsFor(selectedOperation):null):null;
   return <div className={`studio ${focus?'focus-mode':''}`} aria-busy={busy}>
     <TitleBar name={doc.name} save={() => void save()} undo={undo} redo={redo} settings={() => setModal('settings')} canUndo={past.length > 0} canRedo={future.length > 0}/>
-    <input ref={input} type="file" accept={imageFileAccept} hidden onChange={e => void openFile(e.target.files?.[0])}/>
-    <input ref={projectInput} type="file" accept=".ifcx,.ifcxb" hidden onChange={e => void openFile(e.target.files?.[0])}/>
+    <input ref={input} type="file" accept={imageFileAccept} hidden onChange={e => void pickFile(e.target.files?.[0])}/>
+    <input ref={projectInput} type="file" accept=".ifcx,.ifcxb" hidden onChange={e => void pickFile(e.target.files?.[0])}/>
     <nav className="ribbon-tabs" aria-label="Ribbon">
       <RibbonTab label={t('file')} isFileTab onClick={() => setFileOpen(!fileOpen)}/>
       {(['home', 'image', 'view', 'automation'] as const).filter(id => id !== 'automation' || !isPlatformBuild).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => { setTab(id); setFileOpen(false); }}/>) }
@@ -595,7 +621,7 @@ export default function App() {
       {tab === 'view' && <><RibbonGroup label={t('zoom')}><Action icon={ZoomOut} label="−" onClick={() => safeZoom(zoom - 25)}/><Action icon={ZoomIn} label="+" onClick={() => safeZoom(zoom + 25)}/><Action icon={Scan} label={t('fit')} onClick={fit}/><Action icon={ImageIcon} label={t('actual')} onClick={() => setZoom(100)}/></RibbonGroup><RibbonGroup label={t('canvas')}><Action icon={Grid2X2} label={t('grid')} onClick={() => setGrid(!grid)} active={grid}/></RibbonGroup></>}
       {tab === 'automation' && !isPlatformBuild && <><RibbonGroup label="API · MCP"><Action icon={Plug} label={t('connect')} onClick={() => setModal('api')}/><Action icon={Upload} label={t('push')} onClick={() => token ? void apiAction('push') : setModal('api')} disabled={apiBusy}/><Action icon={ArrowDownToLine} label={t('pull')} onClick={() => setModal('api')}/></RibbonGroup><p className="automation-hint">REST API · 127.0.0.1:47831<br/>MCP · stdio · <code>pnpm mcp</code></p></>}
     </section>
-    {fileOpen && <div className="backstage"><header><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions"><Action icon={FilePlus2} label={t('new')} onClick={actionNew}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={chooseFile}/>{!docsHost && <Action icon={FolderOpen} label={language==='nl'?'IFCX openen':'Open IFCX'} onClick={()=>{projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void save(); setFileOpen(false); }}/>{docsHost && <Action icon={Save} label={t('saveAs')} onClick={openSaveAs}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportOther('svg')}/><Action icon={Download} label="IFCX (raster)" onClick={()=>void exportOther('ifcx')}/><Action icon={Download} label="IFCXB (raster)" onClick={()=>void exportOther('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportOther('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportOther('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><small>{t('about')}</small></div>}
+    {fileOpen && <div className="backstage"><header><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions"><Action icon={FilePlus2} label={t('new')} onClick={actionNew}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={chooseFile}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void save(); setFileOpen(false); }}/>{docsHost && <Action icon={Save} label={t('saveAs')} onClick={openSaveAs}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportOther('svg')}/><Action icon={Download} label="IFCX (raster)" onClick={()=>void exportOther('ifcx')}/><Action icon={Download} label="IFCXB (raster)" onClick={()=>void exportOther('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportOther('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportOther('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></div>}
     <div className="document-bar"><div className="document-tab"><ImageIcon size={14}/><span>{docsHost ? docsFile?.file.name ?? doc.name : `${doc.name}.ifcx`}</span><span className="tab-dot" title={t(status)}/></div><button onClick={actionNew} title={t('new')} aria-label={t('new')}>+</button><span className="workspace-label">{docsHost ? t('docs') : t('local')}</span></div>
     <div className="work-area">
 
@@ -624,8 +650,9 @@ export default function App() {
     <Dialog title={t('resize')} open={modal === 'resize'} close={() => setModal('')}><form {...resizeForm.form}><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><button className="primary" {...resizeForm.submit}>{t('apply')}</button></form></Dialog>
     <Dialog title={t('adjustments')} open={modal==='adjust'} close={()=>setModal('')}><p>{t('vectorHint')}</p>{(['brightness','contrast','saturation'] as const).map(key=><label key={key}>{t(key==='contrast'?'contrastValue':key)} <span>{corrections[key]}</span><input type="range" min={key==='saturation'?0:-100} max={key==='saturation'?200:100} value={corrections[key]} onChange={e=>setCorrections(value=>({...value,[key]:+e.target.value}))}/></label>)}<button className="primary" onClick={()=>void filterImage('adjust')}>{t('apply')}</button></Dialog>
     <Dialog title={t('formats')} open={modal==='formats'} close={()=>setModal('')}><p>PNG · JPEG · GIF · WebP · BMP · TIFF · HEIC / HEIF · AVIF · PSD · SVG · ICO · TGA · JPEG XL · JPEG 2000 · EXR · RAW</p><p>{language==='nl'?'Bij animaties en bestanden met meerdere pagina’s wordt het eerste beeld geopend. Grote afbeeldingen worden passend gemaakt.':'Animations and multipage files open as a single first frame. Large images are scaled to fit.'}</p><div className="format-list">{formats.map(item=><span key={item.format} title={item.description}>{item.format}</span>)}</div></Dialog>
-    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><p>{t('help')}</p><p>Ctrl+S · Ctrl+O · Ctrl+Z · Ctrl+Shift+Z<br/>Shift: 45° / 1:1 · [ / ]: {t('size')}</p><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('about')}</p>{isPlatformBuild ? <span>OpenAEC-Blueprint · CC BY-SA 4.0</span> : <a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a>}</div></Dialog>
-    <Dialog title={t('docsOpen')} open={modal === 'docsOpen'} close={() => setModal('')}>{docsList === null ? <p>{t('docsLoading')}</p> : docsList.length === 0 ? <p>{t('docsEmpty')}</p> : <div className="docs-list">{docsList.map(item => <button key={item.id} className="wide-button" onClick={() => { if (docsHost) void openDocsFile(docsHost, item.id); }}><span>{item.name}</span><small>{item.modified}</small></button>)}</div>}</Dialog>
+    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><p>{t('help')}</p><p>Ctrl+S · Ctrl+O · Ctrl+Z · Ctrl+Shift+Z<br/>Shift: 45° / 1:1 · [ / ]: {t('size')}</p><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('schemaVersion')} {schemaVersion}</p><p>{t('about')}</p>{isPlatformBuild ? <span>OpenAEC-Blueprint · CC BY-SA 4.0</span> : <a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a>}</div></Dialog>
+    <Dialog title={t('docsOpen')} open={modal === 'docsOpen'} close={() => setModal('')}>{docsList === null ? <p>{t('docsLoading')}</p> : docsList.length === 0 ? <p>{t('docsEmpty')}</p> : <div className="docs-list">{docsList.map(item => <button key={item.id} className="wide-button" onClick={() => { if (docsHost) void pickDocsFile(docsHost, item.id); }}><span>{item.name}</span><small>{item.modified}</small></button>)}</div>}</Dialog>
+    <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.width} × {chosen.height} px</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
     <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>
     {!isPlatformBuild && <Dialog title="API · MCP" open={modal === 'api'} close={() => setModal('')}><p>{t('apiHint')}</p><code>{apiBase}</code><label>{t('token')}<input type="password" autoComplete="off" value={token} onChange={e => { setToken(e.target.value); setRemote(null); }}/></label><div className="form-row"><button className="wide-button" disabled={apiBusy || !token} onClick={() => void apiAction('list')}>{t('connect')}</button><button className="primary" disabled={apiBusy || !token} onClick={() => void apiAction('push')}>{t('push')}</button></div><label>{t('documentId')}<input value={remoteId} onChange={e => setRemoteId(e.target.value)}/></label>{remoteList.length > 0 && <select aria-label={t('project')} onChange={e => setRemoteId(e.target.value)} value={remoteId}><option value="">—</option>{remoteList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>}<button className="wide-button" disabled={apiBusy || !token || !remoteId} onClick={() => void apiAction('pull')}>{t('pull')}</button>{remote && <small>{remote.id} · revision {remote.revision}</small>}</Dialog>}
   </div>;

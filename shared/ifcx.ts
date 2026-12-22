@@ -1,8 +1,9 @@
 import { encode, decode } from 'cborg';
 import { z } from 'zod';
 import { packageVersion } from './version.js';
+import { rasterAttribute, rasterDefinition, schemaUri, schemaVersion, schemaVersionOf } from './schema.js';
 
-export const rasterAttribute = 'openaec::paint::rasterImage';
+export { rasterAttribute };
 const maxBytes = 64_000_000;
 const rasterSchema = z.object({
   version: z.literal(1), name: z.string().min(1).max(120),
@@ -10,7 +11,8 @@ const rasterSchema = z.object({
   mimeType: z.literal('image/png'), uri: z.string().startsWith('data:image/png;base64,').max(48_000_000),
 }).refine(image => image.width * image.height <= 8_388_608, 'Image exceeds 8 megapixels');
 const containerSchema = z.object({
-  header: z.object({ ifcxVersion: z.literal('ifcx_alpha') }),
+  header: z.object({ ifcxVersion: z.literal('ifcx_alpha'), openaecSchema: z.unknown().optional() }),
+  imports: z.unknown().optional(),
   data: z.array(z.object({ attributes: z.record(z.string(), z.unknown()).optional() })).max(20000),
 });
 
@@ -29,9 +31,10 @@ export function rasterIfcx(name: string, width: number, height: number, uri: str
   const image = rasterSchema.parse({version:1,name,width,height,mimeType:'image/png',uri});
   pngBytes(uri,width,height);
   return {
-    header: { id: crypto.randomUUID(), ifcxVersion:'ifcx_alpha', dataVersion:'1.0.0', author:`OpenAEC Paint Studio ${packageVersion}`, timestamp:new Date().toISOString() },
-    imports: [],
-    schemas: { [rasterAttribute]: { value: { dataType:'Object' } } },
+    header: { id: crypto.randomUUID(), ifcxVersion:'ifcx_alpha', dataVersion:'1.0.0', author:`OpenAEC Paint Studio ${packageVersion}`, timestamp:new Date().toISOString(), openaecSchema:schemaVersion },
+    imports: [{ uri:schemaUri }],
+    // Written out as well: the file stays complete offline, and release 2026.52.0 does not have this attribute yet.
+    schemas: { [rasterAttribute]: rasterDefinition },
     data: [{ path:'/paint/image', attributes: { [rasterAttribute]:image } }],
   };
 }
@@ -72,5 +75,5 @@ export async function readRasterIfcx(input: Uint8Array) {
   const matches = container.data.filter(node=>node.attributes?.[rasterAttribute]!==undefined);
   if (matches.length!==1) throw new Error('This IFCX file must contain exactly one Paint Studio raster image');
   const image = rasterSchema.parse(matches[0].attributes![rasterAttribute]);
-  return {...image,bytes:pngBytes(image.uri,image.width,image.height)};
+  return {...image,schemaVersion:schemaVersionOf(container),bytes:pngBytes(image.uri,image.width,image.height)};
 }

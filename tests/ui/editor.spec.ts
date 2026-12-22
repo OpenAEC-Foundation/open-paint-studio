@@ -4,6 +4,7 @@ import { ImageMagick,MagickColors,MagickFormat } from '@imagemagick/magick-wasm'
 import { initializeDecoder } from '../../shared/image-decoder';
 import { readFileSync } from 'node:fs';
 import { newDocument } from '../../shared/document';
+import { schemaVersion } from '../../shared/schema';
 test('draw, undo/redo, export, transform and restore a local draft', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText('Concept opgeslagen op dit apparaat', { exact: true })).toBeVisible();
@@ -168,7 +169,33 @@ test('IFCX raster exports include the image and reopen as a raster',async({page}
   }
   page.on('dialog',dialog=>void dialog.accept());
   await page.locator('input[accept^=".ifcx"]').setInputFiles({name:'raster.ifcxb',mimeType:'application/octet-stream',buffer:readFileSync(binaryPath)});
+  // The open window shows the details of the chosen file before it opens.
+  const details=page.getByRole('dialog',{name:'IFCX openen'});
+  await expect(details).toContainText('raster.ifcxb');await expect(details).toContainText('1200 × 800 px');await expect(details).toContainText(`IFCX-schemaversie${schemaVersion}`);
+  await expect(page.locator('.history-item')).not.toContainText('Afbeelding');
+  await details.getByRole('button',{name:'Openen',exact:true}).click();
+  await expect(details).toHaveCount(0);
   await expect(page.locator('.history-item')).toContainText('Afbeelding');
+});
+
+test('The app and the open window show the IFCX schema version, also when a file has none',async({page})=>{
+  await page.goto('/');await expect(page.getByText('Concept opgeslagen op dit apparaat',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Settings',exact:true}).click();
+  const settings=page.getByRole('dialog',{name:'Instellingen'});
+  await expect(settings).toContainText(`IFCX-schemaversie ${schemaVersion}`);await settings.getByRole('button',{name:'Close'}).click();
+  await page.getByRole('button',{name:'Bestand',exact:true}).click();
+  await expect(page.locator('.backstage')).toContainText(`IFCX-schemaversie ${schemaVersion}`);await page.locator('.backstage').getByRole('button',{name:'Close'}).click();
+  const {rasterIfcx}=await import('../../shared/ifcx');
+  const old=rasterIfcx('Oud',2,2,`data:image/png;base64,${createCanvas(2,2).toBuffer('image/png').toString('base64')}`);
+  const pick=(name:string,value:object)=>page.locator('input[accept^=".ifcx"]').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify(value))});
+  const details=page.getByRole('dialog',{name:'IFCX openen'});
+  await pick('oud.ifcx',{...old,header:{...old.header,openaecSchema:undefined},imports:[]});
+  await expect(details).toContainText('Niet vastgelegd in dit bestand');
+  await details.getByRole('button',{name:'Close'}).click();await expect(details).toHaveCount(0);
+  await expect(page.locator('.history-item')).toHaveCount(0);
+  await pick('nieuwer.ifcx',{...old,header:{...old.header,openaecSchema:'2027.3.1'}});
+  await expect(details).toContainText('2027.3.1');await details.getByRole('button',{name:'Openen',exact:true}).click();
+  await expect(page.locator('.dimension-pair > div').first()).toContainText('2');await expect(page.locator('.history-item')).toHaveCount(1);
 });
 
 test('Save uses IFCX with an embedded PNG',async({page})=>{

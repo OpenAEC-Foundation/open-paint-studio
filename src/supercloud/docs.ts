@@ -28,8 +28,9 @@ export function nameFor(name: string, format: DocsFormat): string {
 }
 
 export interface DocsFile { file: HostFileRef; readOnly: boolean }
+export interface OpenedDocsFile extends DocsFile { bytes: Uint8Array }
 
-export async function openFromDocs(host: SiteHost, id: string, version?: string | number) {
+export async function openFromDocs(host: SiteHost, id: string, version?: string | number): Promise<OpenedDocsFile> {
   const opened = await host.open(id, version);
   return { file: { id: opened.id, name: opened.name, version: opened.version }, readOnly: !!opened.readOnly, bytes: toBytes(opened.bytes) };
 }

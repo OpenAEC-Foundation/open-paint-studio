@@ -22,7 +22,7 @@ The tools come from `src/siteAppTools.ts`. Run `pnpm tools:manifest` after you c
 | | |
 |---|---|
 | **Start** | Waits up to 3 s for `openaecHost` (or the `openaec-host-ready` event). Takes `taal` and `thema`, and follows `openaec-host-preferences`. Opens `initialFileId` if there is one. |
-| **Open (Ctrl+O)** | Lists the files the host offers Paint (`host.list()`) and opens the one you pick. Images become the background of a new document; `.ifcx` files open as a Paint project. |
+| **Open (Ctrl+O)** | Lists the files the host offers Paint (`host.list()`) and opens the one you pick. Images become the background of a new document; `.ifcx` files first show their details with the IFCX schema version, and then open as a Paint project. |
 | **Save (Ctrl+S)** | Saves a new version of the open file **in its own format**: PNG, JPEG, WebP, SVG or IFCX, with `{ id, expectedVersion }`. If someone saved in between, the host keeps a copy next to it: Paint shows its name and continues in the copy. |
 | **Save as (Ctrl+Shift+S)** | A name plus a format (PNG, JPEG, WebP, SVG or the project as `.ifcx`), saved with `{ name }`. Paint uses this when there is no file yet, when the file is read-only (an older version, or locked) or when Paint cannot write the file's format (GIF, TIFF, …). |
 | **Download** | If the host returns an empty `id`, the file was downloaded instead; Paint says so. |
