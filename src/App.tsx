@@ -49,7 +49,7 @@ function savedTheme(): Theme {
 export default function App() {
   const [doc, setDoc] = useState<PaintDocument>(() => newDocument());
   const [past, setPast] = useState<PaintDocument[]>([]), [future, setFuture] = useState<PaintDocument[]>([]);
-  const [tool, setTool] = useState<Tool>('brush'), [color, setColor] = useState('#36363e'), [size, setSize] = useState(8), [opacity, setOpacity] = useState(100), [filled, setFilled] = useState(false);
+  const [tool, setTool] = useState<Tool>('brush'), [color, setColor] = useState('#1C1917'), [size, setSize] = useState(8), [opacity, setOpacity] = useState(100), [filled, setFilled] = useState(false);
   const [language, setLanguage] = useState<'en' | 'nl'>(() => readSetting('paint-language') === 'en' ? 'en' : 'nl');
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const t = useCallback((key: Label) => labels[language][key], [language]);

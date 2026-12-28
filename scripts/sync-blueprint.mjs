@@ -15,7 +15,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPOSITORY = 'OpenAEC-Foundation/OpenAEC-Blueprint';
-const REVISION = '2eb8a958bbfe864dea81237e8890cf2405620b7d';
+const REVISION = '9a5597afb17d763e911784a92f49130515f1e82d';
 const DESTINATION = fileURLToPath(new URL('../src/openaec/', import.meta.url));
 const LOCK = join(DESTINATION, 'blueprint.lock.json');
 

@@ -1,12 +1,12 @@
 {
   "repository": "OpenAEC-Foundation/OpenAEC-Blueprint",
-  "revision": "2eb8a958bbfe864dea81237e8890cf2405620b7d",
+  "revision": "9a5597afb17d763e911784a92f49130515f1e82d",
   "license": "CC-BY-SA-4.0 (fonts: OFL-1.1)",
   "files": [
     {
       "source": "web/openaec-tokens.css",
       "path": "openaec-tokens.css",
-      "sha256": "10741242a8c435e6697e7a45e0b4aa682d0da6ee7229a7aec181ec2afaa49121"
+      "sha256": "773eb1996c075bb4568f6bc2de9609cd9c21ca7c3627098d6b24e4b7a0e244dd"
     },
     {
       "source": "web/openaec-fonts.css",
@@ -16,7 +16,7 @@
     {
       "source": "web/openaec-components.css",
       "path": "openaec-components.css",
-      "sha256": "990c090ab097059820d3344777ef750b586b78df7ac11ad3412581ab34d9c4b6"
+      "sha256": "6ae0e7fdaf0b044211f2860ac772b28e6a78685a584236807659fd3ce9c0a694"
     },
     {
       "source": "LICENSE",
