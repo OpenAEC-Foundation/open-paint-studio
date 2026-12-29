@@ -8,8 +8,8 @@
  */
 import { z } from 'zod';
 import { colorSchema, documentSchema, newDocument, operationSchema, type Operation, type PaintDocument } from '../shared/document';
-import { operationBounds, transformedOperation } from '../shared/geometry';
-import { filterDocument, flatten, transformDocument, type Render, type TransformAction } from './documentCommands';
+import { operationBounds, transformedOperation, withFills } from '../shared/geometry';
+import { filterDocument, flatten, recolorFill, transformDocument, type Render, type TransformAction } from './documentCommands';
 
 export interface PaintHost {
   document(): PaintDocument;
@@ -26,7 +26,15 @@ export interface PaintHost {
   capture(doc: PaintDocument, width: number, height: number, type?: 'image/png' | 'image/jpeg'): Promise<string>;
   /** The file from Docs that is open in the SuperCloud workplace, if any. */
   file?(): { naam: string; versie: string | number; alleenLezen: boolean; nietOpgeslagen: boolean } | null;
+  /**
+   * Save the drawing in Docs: without a name as a new version of the open file in its own format, with a name as a new
+   * file. Only in the SuperCloud workplace; refusals are Errors with a short code.
+   */
+  exportToDocs?(request: { naam?: string; formaat?: ExportFormat }): Promise<ExportResult>;
 }
+export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'svg' | 'ifcx';
+/** A saved file (a conflict gives a copy under another name), or a download when the host had no place for it. */
+export type ExportResult = { naam: string; versie: string | number; kopie: boolean } | { gedownload: string };
 /** `bevestigen`: the tool changes the drawing, so the SuperCloud asks the user first (docs/supercloud-koppeling.md). */
 export interface SiteAppToolDefinition { name: string; description: string; inputSchema: object; bevestigen?: true }
 export interface SiteAppTools {
@@ -74,6 +82,10 @@ const schemas = {
   }).strict(),
   paint_undo: z.object({}).strict(),
   paint_vastleggen: z.object({ maximaal: z.number().int().min(64).max(1024).optional().describe('langste zijde in px, standaard 256') }).strict(),
+  paint_exporteren: z.object({
+    naam: z.string().trim().min(1).max(120).optional().describe('een nieuw bestand met deze naam; zonder naam een nieuwe versie van het open bestand'),
+    formaat: z.enum(['png', 'jpeg', 'webp', 'svg', 'ifcx']).optional().describe('alleen met een naam; standaard png, ifcx is het Paint-project'),
+  }).strict(),
 };
 type ToolName = keyof typeof schemas;
 
@@ -86,10 +98,11 @@ const descriptions: Record<ToolName, string> = {
   paint_bijsnijden: 'Snijd de afbeelding bij tot het gebied x, y, breedte, hoogte in px.',
   paint_schalen: 'Schaal de hele afbeelding naar breedte × hoogte px (maximaal 4096, samen maximaal 8 megapixel).',
   paint_draaien: 'Draai de afbeelding een kwartslag naar rechts of links, of spiegel hem horizontaal of verticaal.',
-  paint_filter: 'Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Voegt de lagen samen tot één afbeelding.',
+  paint_filter: 'Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Vormen en tekst blijven losse lagen.',
   paint_nieuw: 'Begin een nieuwe lege tekening (vervangt de huidige; ongedaan maken brengt hem terug). Achtergrond #RRGGBB of transparent, standaard wit.',
   paint_undo: 'Maak de laatste stap ongedaan, ook een stap van de gebruiker.',
   paint_vastleggen: 'Een kleine afbeelding van de tekening als data-URL (PNG, of JPEG als dat niet past; hoogstens 30.000 tekens), om te zien wat er staat.',
+  paint_exporteren: 'Sla de tekening op in Docs. Zonder naam: een nieuwe versie van het open bestand, in zijn eigen formaat. Met naam: een nieuw bestand naast het open bestand, als PNG, JPEG, WebP, SVG of IFCX (het Paint-project); dat wordt het open bestand. Heeft iemand anders intussen een versie opgeslagen, dan komt er een kopie met een andere naam.',
 };
 
 /** The tools that only read; every other tool changes the drawing. */
@@ -185,22 +198,25 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       if (doc.operations.length + added.length > 2000) throw new Error('te_veel_lagen: maximaal 2000');
       return save(await flatten({ ...doc, operations: [...doc.operations, ...added] }, host.render));
     },
-    paint_laag_wijzigen: ({ index: i, kleur, dikte, dekking, gevuld, tekst, verschuif }) => {
+    paint_laag_wijzigen: async ({ index: i, kleur, dikte, dekking, gevuld, tekst, verschuif }) => {
       const doc = host.document();
       checkIndex(doc, i);
       let op = doc.operations[i];
       const refuse = (field: string) => { throw new Error(`niet_voor_deze_laag: ${field} kan niet bij een ${typeNames[op.type]}`); };
-      if (kleur !== undefined) op = 'color' in op ? { ...op, color: kleur } as Operation : refuse('kleur');
+      if (kleur !== undefined) op = op.type === 'fill' ? await recolorFill(op, kleur, host.render) : 'color' in op ? { ...op, color: kleur } as Operation : refuse('kleur');
       if (dikte !== undefined) op = 'size' in op ? { ...op, size: dikte } as Operation : refuse('dikte');
       if (dekking !== undefined) op = 'opacity' in op ? { ...op, opacity: dekking } as Operation : refuse('dekking');
       if (gevuld !== undefined) op = op.type === 'rectangle' || op.type === 'ellipse' ? { ...op, filled: gevuld } : refuse('gevuld');
       if (tekst !== undefined) op = op.type === 'text' ? { ...op, text: tekst } : refuse('tekst');
-      if (verschuif) op = transformedOperation(op, [1, 0, 0, 1, verschuif.x, verschuif.y], doc);
-      return save({ ...doc, operations: doc.operations.map((item, j) => j === i ? op : item) });
+      const along = new Set(withFills(doc.operations, i));
+      return save({ ...doc, operations: doc.operations.map((item, j) => {
+        const next = j === i ? op : item;
+        return verschuif && along.has(j) ? transformedOperation(next, [1, 0, 0, 1, verschuif.x, verschuif.y], doc) : next;
+      }) });
     },
     paint_laag_verwijderen: ({ indices }) => {
       const doc = host.document(), remove = new Set(indices);
-      for (const i of remove) checkIndex(doc, i);
+      for (const i of indices) { checkIndex(doc, i); for (const j of withFills(doc.operations, i)) remove.add(j); }
       return save({ ...doc, operations: doc.operations.filter((_, i) => !remove.has(i)) });
     },
     paint_bijsnijden: async ({ x, y, breedte, hoogte }) => {
@@ -235,6 +251,11 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
         }
       }
       throw new Error('te_groot: de vastlegging past niet');
+    },
+    paint_exporteren: ({ naam, formaat }) => {
+      if (!host.exportToDocs) throw new Error('geen_docs: Paint is hier niet met Docs verbonden');
+      if (formaat && !naam) throw new Error('ongeldige_argumenten: formaat alleen met een naam; een nieuwe versie houdt het formaat van het bestand');
+      return host.exportToDocs({ naam, formaat });
     },
   };
   // One call at a time: a call reads the document the previous one left behind.

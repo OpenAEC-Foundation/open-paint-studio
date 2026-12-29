@@ -1,0 +1,15 @@
+# What the desktop app does when it saves (src-tauri/src/document.rs), as a program for tests/project.test.ts.
+[package]
+name = "paint-saver"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+openaec-file = { path = "../../openaec/crates/openaec-file" }
+serde_json = "1"
+
+[profile.dev]
+debug = 0
+
+[workspace]

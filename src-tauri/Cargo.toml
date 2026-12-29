@@ -18,3 +18,5 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-store = "2"
+# Saving an .ifcx without losing what someone else put in it (openaec/taken-over.json says where it comes from).
+openaec-file = { path = "../openaec/crates/openaec-file" }

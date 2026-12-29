@@ -9,3 +9,7 @@ OpenAEC brand assets, `src/components/ribbon/Ribbon.css`, `RibbonGroup.tsx` and 
 Inter, Inter AEC, Space Grotesk, JetBrains Mono, Noto Sans and Noto Sans Symbols are bundled from OpenAEC-Blueprint under the SIL Open Font License 1.1; the licences are in `public/licenses/*-OFL.txt`. Lucide icons are ISC licensed. React is MIT licensed. MCP TypeScript SDK is Apache-2.0 licensed. Zod and napi-rs/canvas are MIT licensed. ImageMagick WASM is Apache-2.0 licensed, with its bundled ImageMagick/delegate notices retained in `public/licenses/ImageMagick-WASM-NOTICE.txt` and `ImageMagick-WASM-LICENSE.txt`. cborg is Apache-2.0 licensed, copyright 2020 Rod Vagg; its notice is bundled in `public/licenses/cborg-LICENSE.txt`. Full dependency licenses are retained in installed npm packages; see the lockfile for exact dependency versions.
 
 New Paint editor, shared document model, API, MCP and build/signing scripts are MIT licensed. The source repository's MIT license does not relicense OpenAEC assets or template-derived files.
+
+## Saving IFCX without loss
+
+`openaec/crates/openaec-file` and `openaec/crates/openaec-command` (desktop app), and `src/openaec-kit` (every version), are shared OpenAEC code from [OpenAEC-Blueprint](https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint), under LGPL-3.0-only. They contain `ifcx-save` from [OpenAEC-Foundation/ifcx](https://github.com/OpenAEC-Foundation/ifcx). The commit is in `openaec/taken-over.json`.

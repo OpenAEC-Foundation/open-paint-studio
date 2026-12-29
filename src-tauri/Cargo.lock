@@ -1439,6 +1439,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ifcx-save"
+version = "0.1.0"
+source = "git+https://github.com/OpenAEC-Foundation/ifcx?rev=c7c8ce4fc96405b897003f0a31a3a7bf5fd5d09f#c7c8ce4fc96405b897003f0a31a3a7bf5fd5d09f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2086,9 +2096,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "openaec-command"
+version = "2026.45.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "openaec-file"
+version = "2026.45.0"
+dependencies = [
+ "base64 0.22.1",
+ "ifcx-save",
+ "openaec-command",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openaec-paint-studio"
 version = "2026.52.0"
 dependencies = [
+ "openaec-file",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

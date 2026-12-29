@@ -9,7 +9,7 @@
 const CFG = window.WERKPLEK;
 const files = new Map();
 const log = [], problems = [];
-let frame = null, nextId = 1, nextFile = 1, refuseNext = null, readOnlyNext = false;
+let frame = null, nextId = 1, nextFile = 1, refuseNext = null, readOnlyNext = false, saveTakes = 0;
 const pending = new Map();
 const CONFLICT_STAMP = 'conflict Anna 2026-12-21 1200';
 
@@ -76,7 +76,7 @@ function handle(d) {
   }
 }
 
-window.addEventListener('message', event => {
+window.addEventListener('message', async event => {
   if (!frame || event.source !== frame.contentWindow || event.origin !== 'null') return;
   const d = event.data;
   if (!d || d.werkplek !== 1) return;
@@ -91,6 +91,7 @@ window.addEventListener('message', event => {
   if (d.soort === 'hallo') { log.push({ soort: 'hallo' }); render(); return; }
   log.push({ soort: d.soort, bestand: d.bestand, naam: d.naam, versie: d.verwachte_versie ?? d.versie });
   const reply = (message, transfer) => frame.contentWindow.postMessage({ werkplek: 1, antwoord: d.id, ...message }, '*', transfer || []);
+  if (d.soort === 'opslaan' && saveTakes) await new Promise(resolve => setTimeout(resolve, saveTakes));
   try {
     const { waarde, transfer } = handle(d);
     reply({ ok: true, waarde }, transfer);
@@ -121,6 +122,7 @@ async function imageBytes(width, height, color, type) {
 
 window.werkplek = {
   /** Put an image in Docs; returns its id. */
+  addText(name, text) { const id = addFile(name, new TextEncoder().encode(text).buffer); render(); return id; },
   async addImage(name, width, height, color, type = 'image/png') { const id = addFile(name, await imageBytes(width, height, color, type)); render(); return id; },
   /** Start Paint in the sandboxed frame, as the SuperCloud does: with the file, language and theme in the hash. */
   start({ bestand, taal = 'nl', thema = 'light' } = {}) {
@@ -140,6 +142,7 @@ window.werkplek = {
   /** Someone else saves a version, so Paint's next save is stale. */
   someoneSaves(id) { const file = files.get(id); file.versions.push({ version: current(file).version + 1, bytes: current(file).bytes.slice(0), author: 'Piet' }); render(); },
   refuseNext(code) { refuseNext = code; },
+  slowSaves(ms) { saveTakes = ms; },
   openNextReadOnly() { readOnlyNext = true; },
   preferences(taal, thema) { frame.contentWindow.postMessage({ werkplek: 1, soort: 'voorkeuren', taal, thema }, '*'); },
   tools: () => askApp('app.tools'),

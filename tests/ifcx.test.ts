@@ -20,7 +20,7 @@ test('IFCX and IFCXB embed and restore the exact raster PNG including alpha', as
     const decoded=await readRasterIfcx(bytes);
     assert.equal(decoded.schemaVersion,schemaVersion);
     assert.equal(decoded.name,'Raster ✓');assert.equal(decoded.width,2);assert.equal(decoded.height,2);
-    assert.deepEqual(Buffer.from(decoded.bytes),png);
+    assert.deepEqual(Buffer.from(decoded.bytes!),png);
   }
 });
 
@@ -36,9 +36,11 @@ test('IFCX files without a usable schema version still open, and the version fal
   assert.equal(schemaVersionOf({imports:[null,{uri:'https://example.com/v2026.1.0/openaec.ifcx'}]}),undefined);
 });
 
-test('IFCX rejects missing rasters and PNG dimension mismatches',async()=>{
+test('IFCX rejects files it cannot read and PNG dimension mismatches',async()=>{
   const png=createCanvas(2,2).toBuffer('image/png');
   assert.throws(()=>rasterIfcx('Wrong size',3,2,`data:image/png;base64,${png.toString('base64')}`),/dimensions/);
-  await assert.rejects(readRasterIfcx(new TextEncoder().encode(JSON.stringify({header:{ifcxVersion:'ifcx_alpha'},data:[]}))),/exactly one/);
+  for(const text of ['','{','[]','{"header":{}}','{"header":{"ifcxVersion":"ifcx_alpha"}}']) await assert.rejects(readRasterIfcx(new TextEncoder().encode(text)));
+  const twice=rasterIfcx('Twice',2,2,`data:image/png;base64,${png.toString('base64')}`);
+  await assert.rejects(readRasterIfcx(new TextEncoder().encode(JSON.stringify({...twice,data:[...twice.data,{...twice.data[0],path:'other'}]}))),/more than one/);
   await assert.rejects(readRasterIfcx(new Uint8Array([0x1f,0x8b,0,1])),/./);
 });

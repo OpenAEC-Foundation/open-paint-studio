@@ -1,19 +1,25 @@
 import { useState, useEffect, useRef, useCallback, type PointerEvent, type ComponentType, type CSSProperties } from 'react';
-import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, Plug, Upload, ArrowDownToLine, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck } from 'lucide-react';
+import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, Plug, Upload, ArrowDownToLine, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck, X } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import { releaseVersion } from './version';
-import { rasterIfcx, encodeRasterIfcx, readRasterIfcx } from '../shared/ifcx';
+import { encodeRasterIfcx, textOfIfcx, readIfcxText, maxBytes as maxIfcxBytes } from '../shared/ifcx';
+import { nowShowing, openProject, projectText, saveProject, type Opened, type Refused } from './project';
+import { loadMerge } from './merge';
+import saverUrl from './openaec-kit/openaec-file.wasm?url';
 import { schemaVersion } from '../shared/schema';
 import Dialog, { formActions } from './components/Dialog';
+import SizeField from './components/SizeField';
+import Drawer from './components/Drawer';
 import RibbonGroup from './components/ribbon/RibbonGroup';
 import RibbonTab from './components/ribbon/RibbonTab';
 import RibbonMenu from './components/ribbon/RibbonMenu';
-import { documentSchema, newDocument, drawOperation, type PaintDocument, type Operation, type Point } from '../shared/document';
+import { documentSchema, withIds, newDocument, drawOperation, type PaintDocument, type Operation, type Point } from '../shared/document';
 import { renderDocument } from './render';
-import { draftStore, saveFile, isDesktop, readSetting, writeSetting } from './storage';
+import { onDraftsCleared, baseName, chooseFiles, choosePath, disk, readFrom, withPath, fileName, restoreDrafts, saveDrafts, releaseDrafts, fingerprint, type OpenTabs, saveFile, isDesktop, readSetting, writeSetting } from './storage';
 import { labels, type Label } from './labels';
-import { operationBounds, transformedOperation, type Matrix, type Bounds } from '../shared/geometry';
-import { transformDocument, filterDocument, type TransformAction, type FilterKind } from './documentCommands';
+import { helpTexts } from './helpTexts';
+import { follow, handlesOf, isAttached, onTop, operationBounds, moveBack, moveEnd, moveInView, reshape, scaleInView, transformPoint, type Handle, transformedOperation, visibleBounds, withFills, type Matrix, type Bounds } from '../shared/geometry';
+import { transformDocument, filterDocument, fixFills, recolorFill, type TransformAction, type FilterKind } from './documentCommands';
 import { documentSvg } from '../shared/svg';
 import type { Adjustments } from '../shared/adjustments';
 import { decodeFile, bytesToDataUrl, supportedFormats, imageFileAccept } from './images';
@@ -30,6 +36,20 @@ const tools: { id: Tool; key: string; icon: ComponentType<{ size?: number }> }[]
 ];
 const palette = ['#36363e', '#ffffff', '#a1a1aa', '#d97706', '#f59e0b', '#ea580c', '#dc2626', '#e11d48', '#9333ea', '#4f46e5', '#2563eb', '#0891b2', '#0d9488', '#16a34a', '#65a30d', '#854d0e', '#78716c', '#e7e5e4', '#fcd34d', '#fed7aa', '#fecaca', '#fbcfe8', '#e9d5ff', '#c7d2fe', '#bfdbfe', '#a5f3fc', '#99f6e4', '#bbf7d0', '#d9f99d', '#d6d3d1'];
 const apiBase = 'http://127.0.0.1:47831';
+/** One open drawing. The tab in front lives in the state of the app; its entry in the list is brought up to date when another tab comes in front. */
+type Tab = { id: string; doc: PaintDocument; past: PaintDocument[]; future: PaintDocument[]; savedDoc: PaintDocument | null; docsFile: DocsFile | null; remote: { id: string; revision: number } | null; opened: Opened | null };
+const newTab = (id: string, doc: PaintDocument, more: Partial<Tab> = {}): Tab => ({ id, doc, past: [], future: [], savedDoc: null, docsFile: null, remote: null, opened: null, ...more });
+/** What a tab is called: its file on this computer, or what the file will be called. */
+const titleOf = (tab: Tab) => tab.opened?.path ? baseName(tab.opened.path) : `${tab.doc.name}.ifcx`;
+// By the time of saving there may be no network: it is asked for as soon as a file is opened.
+const saver = loadMerge(async () => { const response = await fetch(saverUrl); if (!response.ok) throw new Error(String(response.status)); return response.arrayBuffer(); });
+const refusal = (error: unknown) => typeof error === 'object' && error !== null && 'why' in error ? error as Refused : null;
+/** Whether closing the tab would lose work. */
+const isUnsaved = (tab: Tab) => tab.doc !== tab.savedDoc && (tab.doc.operations.length > 0 || tab.docsFile !== null);
+const maxTabs = 20;
+/** Whether a color needs something dark behind it to be read. */
+const isPale = (hex: string) => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return .2126 * r + .7152 * g + .0722 * b > 150; };
+type Press = { time: number; x: number; y: number; drawing: boolean };
 type Remote = { id: string; revision: number; document: PaintDocument };
 
 function Action({ icon: Icon, label, onClick, disabled, active }: { icon: ComponentType<{ size?: number }>; label: string; onClick: () => void; disabled?: boolean; active?: boolean }) {
@@ -63,62 +83,192 @@ export default function App() {
   const [token, setToken] = useState(''), [remote, setRemote] = useState<{ id: string; revision: number } | null>(null), [remoteId, setRemoteId] = useState(''), [remoteList, setRemoteList] = useState<{ id: string; name: string; revision: number }[]>([]), [apiBusy, setApiBusy] = useState(false);
   const [busy,setBusy]=useState(false),[focus,setFocus]=useState(false),[inspectorOpen,setInspectorOpen]=useState(true);
   const [selection,setSelection]=useState<number|'all'|null>(null),[transient,setTransient]=useState<PaintDocument|null>(null);
-  const [textBox,setTextBox]=useState<{at:Point;index?:number}|null>(null),[textFont,setTextFont]=useState<'sans-serif'|'serif'|'monospace'>('sans-serif'),[textBold,setTextBold]=useState(false);
+  const [textBox,setTextBox]=useState<{at:Point;index?:number;from?:Operation[]}|null>(null),[textFont,setTextFont]=useState<'sans-serif'|'serif'|'monospace'>('sans-serif'),[textBold,setTextBold]=useState(false);
   const [corrections,setCorrections]=useState<Adjustments>({brightness:0,contrast:0,saturation:100}),[formats,setFormats]=useState<{format:string;description:string}[]>([]);
-  const objectDrag=useRef<{indices:number[];at:Point;operations:Operation[];bounds:Bounds;resize:boolean;next:Operation[]}|null>(null);
+  const objectDrag=useRef<{indices:number[];at:Point;operations:Operation[];bounds:Bounds;handle:Handle|null;from:Operation[];next:Operation[];last?:{at:Point;straight:boolean}}|null>(null);
   const canvas = useRef<HTMLCanvasElement>(null), preview = useRef<HTMLCanvasElement>(null), workspace = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), projectInput = useRef<HTMLInputElement>(null);
   const gesture = useRef<Operation | null>(null), ready = useRef(false);
   // The SuperCloud workplace (src/supercloud): the host, the open file from Docs and the document as last opened or saved there.
-  const [docsHost, setDocsHost] = useState<SiteHost | null>(null), [docsFile, setDocsFile] = useState<DocsFile | null>(null), [docsSavedDoc, setDocsSavedDoc] = useState<PaintDocument | null>(null);
+  const [docsHost, setDocsHost] = useState<SiteHost | null>(null), [docsFile, setDocsFile] = useState<DocsFile | null>(null), [savedDoc, setSavedDoc] = useState<PaintDocument | null>(null);
+  const [opened, setOpened] = useState<Opened | null>(null);
   const [docsList, setDocsList] = useState<{ id: string; name: string; modified: string }[] | null>(null), [saveAsName, setSaveAsName] = useState(''), [saveAsFormat, setSaveAsFormat] = useState<DocsFormat>('png');
-  const docsDirty = docsHost !== null && docsSavedDoc !== doc;
+  const docsDirty = docsHost !== null && savedDoc !== doc;
+  const [tabId, setTabId] = useState('current'), [tabs, setTabs] = useState<Tab[]>(() => [newTab('current', doc)]);
   // The IFCX file picked in the open window, with what its details show; `docs` when it comes from Docs.
-  const [chosen, setChosen] = useState<{ file: File; width: number; height: number; schemaVersion?: string; docs?: OpenedDocsFile } | null>(null);
+  const [chosen, setChosen] = useState<{ file: File; width: number; height: number; schemaVersion?: string; empty: boolean; docs?: OpenedDocsFile } | null>(null);
 
-  const notify = useCallback((message: string) => setToast(message), []);
-  const fail = useCallback((error: unknown) => notify(error instanceof Error ? error.message : String(error)), [notify]);
-  const commit = useCallback((next: PaintDocument) => {
-    const parsed = documentSchema.parse(next);
-    setPast(history => [...history.slice(-39), doc]); setFuture([]); setDoc(parsed);
-    return parsed;
-  }, [doc]);
-  const add = useCallback((op: Operation) => {
-    const next={...doc,operations:[...doc.operations,op]};
-    if(doc.retainVectors) {commit(next);setSelection(next.operations.length-1);}
-    else {setBusy(true);renderDocument({...next,background:'transparent'}).then(image=>commit({...next,operations:[{type:'image',data:image.toDataURL('image/png'),sourceSize:{width:doc.width,height:doc.height}}]})).catch(fail).finally(()=>setBusy(false));}
-  }, [commit, doc,fail]);
-  const undo = useCallback(() => {
-    if (!past.length) return;
-    setFuture(f => [doc, ...f]); setDoc(past[past.length - 1]); setPast(p => p.slice(0, -1));
-  }, [doc, past]);
-  const redo = useCallback(() => {
-    if (!future.length) return;
-    setPast(p => [...p, doc]); setDoc(future[0]); setFuture(f => f.slice(1));
-  }, [doc, future]);
+  // Asked in the app itself: the desktop window has no synchronous window.confirm, so its answer came after the replacement.
+  const [question, setQuestion] = useState<{ message: string; action: Label; resolve: (yes: boolean) => void } | null>(null);
+  const ask = useCallback((message: Label, action: Label) => new Promise<boolean>(resolve => setQuestion(open => { open?.resolve(false); return { message: t(message), action, resolve }; })), [t]);
+  const answer = useCallback((yes: boolean) => { question?.resolve(yes); setQuestion(null); }, [question]);
+  const [toastAction, setToastAction] = useState<{ label: string; run: () => void } | null>(null);
+  const notify = useCallback((message: string, action?: { label: string; run: () => void }) => { setToast(message); setToastAction(action ?? null); }, []);
+  const fail = useCallback((error: unknown) => {
+    const issue = (error as { issues?: { message: string }[] } | null)?.issues?.[0]; // zod reports a list as its message
+    notify(issue?.message ?? (error instanceof Error ? error.message : String(error)));
+  }, [notify]);
   // The assistant of the site edits this document (siteAppTools.ts, browser build only). Its calls can follow each
-  // other before React renders, so the host keeps the latest document and history in a ref.
-  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty });
-  live.current = { doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty };
+  // other before React renders, so the latest document, history and tabs are kept in a ref.
+  /** For the assistant below: saves the tab in front in Docs. */
+  const exportToDocs = useRef<NonNullable<PaintHost['exportToDocs']>>(async () => { throw new Error('geen_docs: Paint is hier niet met Docs verbonden'); });
+  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty, savedDoc, remote, opened, tabId, tabs, textBox, text, textFont, textBold });
+  live.current = { doc, past, future, tool, color, size, opacity, filled, busy: busy || question !== null, loaded, docsFile, docsDirty, savedDoc, remote, opened, tabId, tabs, textBox, text, textFont, textBold };
+  const startBusy = useCallback(() => { live.current = { ...live.current, busy: true }; setBusy(true); }, []);
+  const commit = useCallback((next: PaintDocument) => {
+    const parsed = documentSchema.parse(withIds(next)), { doc: before, past: history } = live.current, nextPast = [...history.slice(-39), before];
+    live.current = { ...live.current, doc: parsed, past: nextPast, future: [] };
+    setPast(nextPast); setFuture([]); setDoc(parsed);
+    return parsed;
+  }, []);
+  /** Every open drawing, with the one in front as it is now. */
+  const allTabs = useCallback(() => live.current.tabs.map(tab => {
+    if (tab.id !== live.current.tabId) return tab;
+    const { doc, past, future, savedDoc, docsFile, remote, opened } = live.current;
+    return { id: tab.id, doc, past, future, savedDoc, docsFile, remote, opened };
+  }), []);
+  const showTab = useCallback((list: Tab[], id: string) => {
+    const { doc, past, future, savedDoc, docsFile, remote, opened } = list.find(tab => tab.id === id)!;
+    live.current = { ...live.current, doc, past, future, savedDoc, docsFile, remote, opened, tabId: id, tabs: list, textBox: null };
+    setTabs(list); setTabId(id); setDoc(doc); setPast(past); setFuture(future); setSavedDoc(savedDoc); setDocsFile(docsFile); setRemote(remote); setOpened(opened);
+    setSelection(null); setTransient(null); setTextBox(null); gesture.current = null; objectDrag.current = null;
+  }, []);
+  /** The result of something that took time, for the drawing it was made from; false when that has changed or is closed. */
+  const commitTo = useCallback((id: string, base: PaintDocument, next: PaintDocument) => {
+    if (live.current.tabId === id) { if (live.current.doc !== base) return false; commit(next); return true; }
+    if (live.current.tabs.find(tab => tab.id === id)?.doc !== base) return false;
+    const doc = documentSchema.parse(withIds(next)), list = live.current.tabs.map(tab => tab.id === id ? { ...tab, doc, past: [...tab.past.slice(-39), base], future: [] } : tab);
+    live.current = { ...live.current, tabs: list }; setTabs(list);
+    return true;
+  }, [commit]);
+  const finish = useCallback((id: string, base: PaintDocument, next: PaintDocument) => {
+    const done = commitTo(id, base, next);
+    if (!done && live.current.tabs.some(tab => tab.id === id)) notify(t('changedMeanwhile'));
+    return done;
+  }, [commitTo, notify, t]);
+  /** Changes a tab after something that took time: another tab may be in front by now. */
+  const patchTab = useCallback((id: string, patch: Partial<Pick<Tab, 'savedDoc' | 'docsFile' | 'remote' | 'opened'>>) => {
+    if (live.current.tabId !== id) { const list = live.current.tabs.map(tab => tab.id === id ? { ...tab, ...patch } : tab); live.current = { ...live.current, tabs: list }; setTabs(list); return; }
+    live.current = { ...live.current, ...patch };
+    if (patch.savedDoc !== undefined) setSavedDoc(patch.savedDoc);
+    if (patch.docsFile !== undefined) setDocsFile(patch.docsFile);
+    if (patch.remote !== undefined) setRemote(patch.remote);
+    if (patch.opened !== undefined) setOpened(patch.opened);
+  }, []);
+  // A fill takes a moment on a large drawing. Drawing goes on meanwhile: fills wait for each other, and one that finds
+  // its drawing changed looks again.
+  const fills = useRef<{ jobs: { id: string; cancelled: boolean }[]; last: Promise<void> }>({ jobs: [], last: Promise.resolve() });
+  const [filling, setFilling] = useState(0);
+  const addFill = useCallback((op: Operation) => {
+    const job = { id: live.current.tabId, cancelled: false }, { jobs } = fills.current;
+    jobs.push(job); setFilling(jobs.length);
+    fills.current.last = fills.current.last.then(async () => {
+      let size = Infinity;
+      while (!job.cancelled) {
+        const front = live.current.tabId === job.id, base = front ? live.current.doc : live.current.tabs.find(tab => tab.id === job.id)?.doc;
+        if (!base) return;
+        const fixed = await fixFills({ ...base, operations: [...base.operations, op] }, renderDocument);
+        if (job.cancelled || fixed.operations.every((item, i) => item === base.operations[i])) return; // nothing to color
+        // The drawing changed meanwhile, and now it would run far beyond what was filled: its outline is gone.
+        const made = fixed.operations.find(item => item.type === 'fill' && !base.operations.includes(item)), area = made?.type === 'fill' && made.region ? made.region.width * made.region.height : 0;
+        if (area > size * 1.5) return;
+        size = area || size;
+        while (objectDrag.current && live.current.tabId === job.id) await new Promise(resolve => setTimeout(resolve, 30)); // it holds places in the list
+        if (!commitTo(job.id, base, fixed)) continue;
+        if (live.current.tabId === job.id) {
+          // A fill comes in between or goes.
+          const moved = (index: number) => follow(base.operations, fixed.operations, index);
+          setSelection(selected => typeof selected === 'number' ? moved(selected) >= 0 ? moved(selected) : null : selected);
+        }
+        return;
+      }
+    }).catch(fail).finally(() => { jobs.splice(jobs.indexOf(job), 1); setFilling(jobs.length); });
+  }, [commitTo, fail]);
+  const add = useCallback(async (op: Operation) => {
+    const { doc: base, tabId: id } = live.current, next = { ...base, operations: [...base.operations, op] };
+    if (op.type === 'fill' && base.retainVectors) { addFill(op); return; }
+    try {
+      if (base.retainVectors) { commit(next); setSelection(next.operations.length - 1); return; }
+      startBusy();
+      const image = await renderDocument({ ...next, background: 'transparent' });
+      finish(id, base, { ...next, operations: [{ type: 'image', data: image.toDataURL('image/png'), sourceSize: { width: base.width, height: base.height } }] });
+    } catch (error) { fail(error); }
+    finally { if (!base.retainVectors) setBusy(false); }
+  }, [addFill, commit, fail, finish, startBusy]);
+  /** Puts the text being typed in the drawing it is typed in. Nothing happens without text. */
+  const applyText = useCallback(async () => {
+    const { textBox: open, text: typed, color, size, opacity, textFont: fontFamily, textBold: bold, doc: base } = live.current;
+    if (!open || !typed.trim()) return;
+    // The text may have another place since it was opened, or be gone; then this becomes a text of its own.
+    const { from, index: was } = open, same = was !== undefined && from?.length === base.operations.length && base.operations[was]?.type === 'text';
+    const index = was === undefined || !from ? -1 : same ? was : follow(from, base.operations, was), existing = base.operations[index];
+    const op: Operation = { ...(existing?.type === 'text' ? existing : { type: 'text', at: open.at }), text: typed, color, size: Math.max(1, size), opacity: opacity / 100, fontFamily, bold };
+    live.current = { ...live.current, textBox: null }; setTextBox(null);
+    if (index < 0) await add(op);
+    else try { commit({ ...base, operations: base.operations.map((item, i) => i === index ? op : item) }); } catch (error) { fail(error); }
+  }, [add, commit, fail]);
+  /** Before something that works on the whole drawing: what the user already typed and filled belongs to it. */
+  const prepare = useCallback(async () => {
+    startBusy();
+    await applyText(); await fills.current.last; startBusy();
+    return { id: live.current.tabId, base: live.current.doc, opened: live.current.opened };
+  }, [applyText, startBusy]);
+  /** What a tab knows of its file, with the drawing as it is in the app: the same one, not a copy. */
+  const knownOf = (more: Partial<Tab>, doc: PaintDocument): Partial<Tab> => ({ ...more, ...(more.savedDoc !== undefined ? { savedDoc: doc } : {}), ...(more.opened ? { opened: nowShowing(more.opened, doc) } : {}) });
+  /** Opens a drawing in a tab of its own, or in the one in front when that is still untouched and `reuse` is set. */
+  const openTab = useCallback((next: PaintDocument, more: Partial<Tab> = {}, reuse = false) => {
+    const { doc, past, future, docsFile, remote, tabId: id, textBox: typing } = live.current;
+    if (reuse && !doc.operations.length && !past.length && !future.length && !docsFile && !remote && !typing) {
+      const opened = commit(next); setSelection(null);
+      patchTab(id, { opened: null, ...knownOf(more, opened) });
+      return opened;
+    }
+    if (live.current.tabs.length >= maxTabs) throw new Error(t('tooManyTabs'));
+    const opened = documentSchema.parse(withIds(next)), tab = newTab(`tab-${crypto.randomUUID()}`, opened, knownOf(more, opened));
+    void applyText(); // the text being typed stays in its own drawing
+    showTab([...allTabs(), tab], tab.id);
+    return opened;
+  }, [allTabs, applyText, commit, patchTab, showTab, t]);
+  /** After undo or redo a place in the list may be another object: then nothing is selected. */
+  const keepPlaces = useCallback((before: Operation[], after: Operation[]) => {
+    const same = (index: number) => before.length === after.length && before[index]?.type === after[index]?.type;
+    setSelection(selected => typeof selected === 'number' && !same(selected) ? null : selected);
+  }, []);
+  const undo = useCallback(() => {
+    const filling = fills.current.jobs.findLast(job => job.id === live.current.tabId && !job.cancelled);
+    if (filling) { filling.cancelled = true; return true; } // the last thing done is a fill that is not there yet
+    const { doc: current, past: history, future: ahead } = live.current;
+    if (!history.length) return false;
+    const previous = history[history.length - 1], nextPast = history.slice(0, -1), nextFuture = [current, ...ahead];
+    live.current = { ...live.current, doc: previous, past: nextPast, future: nextFuture };
+    setPast(nextPast); setFuture(nextFuture); setDoc(previous); keepPlaces(current.operations, previous.operations);
+    return true;
+  }, [keepPlaces]);
+  const redo = useCallback(() => {
+    const { doc: current, past: history, future: ahead } = live.current;
+    if (!ahead.length) return;
+    const nextPast = [...history, current];
+    live.current = { ...live.current, doc: ahead[0], past: nextPast, future: ahead.slice(1) };
+    setPast(nextPast); setFuture(ahead.slice(1)); setDoc(ahead[0]); keepPlaces(current.operations, ahead[0].operations);
+  }, [keepPlaces]);
   useEffect(() => {
+    let read: { tab: string; doc: PaintDocument } | undefined;
     const host: PaintHost = {
-      document: () => live.current.doc,
+      document() { read = { tab: live.current.tabId, doc: live.current.doc }; return live.current.doc; },
       commit(next) {
-        const { doc: before, past: history } = live.current, nextPast = [...history.slice(-39), before];
-        live.current = { ...live.current, doc: next, past: nextPast, future: [] };
-        setPast(nextPast); setFuture([]); setDoc(next); setSelection(null); setTransient(null);
+        // The user goes on working while the assistant does.
+        if (read?.tab !== live.current.tabId) throw new Error('bezig: er is een ander tabblad geopend, probeer het opnieuw');
+        if (read.doc !== live.current.doc) throw new Error('bezig: de tekening is intussen gewijzigd, probeer het opnieuw');
+        commit(next); setSelection(null); setTransient(null);
       },
       undo() {
-        const { doc: current, past: history, future: ahead } = live.current;
-        if (!history.length) return false;
-        const previous = history[history.length - 1], nextPast = history.slice(0, -1), nextFuture = [current, ...ahead];
-        live.current = { ...live.current, doc: previous, past: nextPast, future: nextFuture };
-        setPast(nextPast); setFuture(nextFuture); setDoc(previous); setSelection(null); setTransient(null);
+        if (!undo()) return false;
+        setSelection(null); setTransient(null);
         return true;
       },
       canUndo: () => live.current.past.length > 0,
       canRedo: () => live.current.future.length > 0,
       settings: () => ({ tool: live.current.tool, color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled }),
-      busy: () => live.current.busy || !live.current.loaded,
+      busy: () => live.current.busy || objectDrag.current !== null || !live.current.loaded || fills.current.jobs.length > 0,
       render: renderDocument,
       async capture(document, width, height, type = 'image/png') {
         const rendered = await renderDocument(document), small = window.document.createElement('canvas');
@@ -132,17 +282,32 @@ export default function App() {
         const { docsFile: open, docsDirty: dirty } = live.current;
         return open && { naam: open.file.name, versie: open.file.version, alleenLezen: open.readOnly, nietOpgeslagen: dirty };
       },
+      exportToDocs: request => exportToDocs.current(request),
     };
     return installSiteAppTools(host);
-  }, []);
+  }, [commit, undo]);
+  const draft = useRef({ waiting: new Map<string, PaintDocument>(), stored: new Map<string, PaintDocument>(), files: new Map<string, Opened | null>(), storedFiles: new Map<string, string>(), closed: new Set<string>(), list: '', storedList: '', failed: false, writing: 0, last: 0, pause: 0 });
   useEffect(() => {
     let active = true;
     // The workplace frame has no IndexedDB: Docs keeps the work there, so there is no draft and no message about it.
     if (isPlatformBuild) setLoaded(true);
-    else draftStore().then(saved => { if (saved && active) setDoc(saved); }).catch(fail).finally(() => { if (active) setLoaded(true); });
+    else restoreDrafts().then(async ({ tabs: saved, active: front, damaged, error }) => {
+      const list: Tab[] = [], { stored } = draft.current;
+      if (saved.some(tab => tab.document?.operations.some(op => op.type === 'fill' && !op.region))) setBusy(true); // an older draft: takes a moment
+      for (const { id, document: draftDoc, saved: isSaved, file } of saved) {
+        const fixed = withIds(draftDoc ? await fixFills(draftDoc, renderDocument).catch(() => draftDoc) : newDocument());
+        if (fixed === draftDoc) stored.set(id, fixed);
+        list.push(newTab(id, fixed, { ...(isSaved ? { savedDoc: fixed } : {}), ...(file ? { opened: file } : {}) }));
+        if (file) { draft.current.storedFiles.set(id, file.text); if (!isDesktop()) saver.ready().catch(() => {}); }
+      }
+      if (!active) return;
+      showTab(list, front); saved.length = 0; // the promise stays, the drawings of tabs that are closed later must not
+      if (damaged) notify(labels[readSetting('paint-language') === 'en' ? 'en' : 'nl'].draftDamaged);
+      if (error) fail(error);
+    }).catch(fail).finally(() => { if (active) { setBusy(false); setLoaded(true); } });
     if (isDesktop()) import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().show()).catch(fail);
     return () => { active = false; };
-  }, [fail]);
+  }, [fail, notify, showTab]);
   const openFileHandler = useRef(openFile);
   openFileHandler.current = openFile;
   useEffect(() => {
@@ -153,13 +318,18 @@ export default function App() {
       const consume = async () => {
         if (!active || processing) return;
         processing = true;
+        let count = 0; const refused: string[] = [];
         try {
           while (active) {
-            const name = await invoke<string | null>('launch_file_name');
-            if (!name) break;
-            const bytes = await invoke<ArrayBuffer>('read_launch_file');
-            await openFileHandler.current(new File([bytes], name));
+            const path = await invoke<string | null>('launch_file');
+            if (!path) break;
+            const name = baseName(path);
+            count++;
+            // One file that cannot be read does not stop the others. Reading takes it off the list, also when it fails.
+            try { if (!await openFileHandler.current(withPath(await invoke<ArrayBuffer>('read_launch_file'), path))) refused.push(name); }
+            catch (error) { refused.push(name); fail(error); }
           }
+          if (count > 1 && refused.length) notify(`${labels[document.documentElement.lang === 'en' ? 'en' : 'nl'].notOpened} ${refused.join(', ')}`);
         } catch (error) { fail(error); }
         finally { processing = false; }
       };
@@ -168,7 +338,7 @@ export default function App() {
       await consume();
     }).catch(fail);
     return () => { active = false; unlisten?.(); };
-  }, [loaded, fail]);
+  }, [loaded, fail, notify]);
   const openDocsFileHandler = useRef(openDocsFile);
   openDocsFileHandler.current = openDocsFile;
   // The SuperCloud workplace: wait for the host (only the platform build waits), take its language and theme, and open
@@ -197,12 +367,59 @@ export default function App() {
     document.documentElement.dataset.oaTheme = theme; document.documentElement.lang = language;
     writeSetting('paint-theme', theme); writeSetting('paint-language', language);
   }, [theme, language]);
+  // Save the drafts at once. Saving a large photo takes a while, so then not with every stroke; what still waits goes
+  // when the window closes, and what could not be stored is tried again with the next.
+  const flushDraft = useCallback(() => {
+    const state = draft.current, { waiting, stored, closed, list, files, storedFiles } = state;
+    if (!waiting.size && !closed.size && !files.size && list === state.storedList) return;
+    const drawings = [...waiting], from = [...files], gone = [...closed], open = JSON.parse(list) as OpenTabs, began = Date.now();
+    waiting.clear(); closed.clear(); files.clear(); state.last = began;
+    for (const [id, file] of from) if (file) storedFiles.set(id, file.text); else storedFiles.delete(id);
+    for (const id of gone) storedFiles.delete(id);
+    state.storedList = list; state.writing++;
+    for (const [id, value] of drawings) stored.set(id, value);
+    saveDrafts(drawings, open, gone, from).then(() => { state.pause = Math.min(500, 4 * (Date.now() - began)); state.failed = false; }).catch(async () => {
+      // Perhaps one is too large: the others need not suffer from it.
+      state.failed = false;
+      for (const file of from) await saveDrafts([], JSON.parse(state.list) as OpenTabs, [], [file]).catch(() => { state.failed = true; storedFiles.delete(file[0]); });
+      for (const one of drawings.length ? drawings.map(item => [item]) : [[]]) await saveDrafts(
+        // Not over something newer that was stored in the meantime.
+        one.filter(([id, value]) => stored.get(id) === value), JSON.parse(state.list) as OpenTabs, gone.filter(id => !stored.has(id))
+      ).catch(() => {
+        state.failed = true; state.storedList = ''; for (const id of gone) closed.add(id);
+        for (const [id, value] of one) if (stored.get(id) === value) { stored.delete(id); if (!waiting.has(id)) waiting.set(id, value); }
+      });
+    }).finally(() => { state.writing--; showDraftStatus(); });
+  }, []);
+  function showDraftStatus() { const { waiting, failed, writing } = draft.current; if (failed) setDraftStatus('draftFailed'); else if (!waiting.size && !writing) setDraftStatus('saved'); }
+  useEffect(() => onDraftsCleared(() => { draft.current.stored.clear(); draft.current.storedFiles.clear(); draft.current.storedList = ''; }), []);
+  const frontTab = useRef<HTMLDivElement>(null);
+  useEffect(() => { frontTab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [tabId]);
+  // Which tabs are open, in which order, and which of them hold nothing that is not in a file.
+  const openTabs = loaded && !isPlatformBuild ? JSON.stringify({ ids: tabs.map(tab => tab.id), active: tabId, saved: Object.fromEntries(tabs.map(tab => tab.id === tabId ? { ...tab, doc, savedDoc } : tab).filter(tab => tab.doc === tab.savedDoc).map(tab => [tab.id, fingerprint(tab.doc)])) } satisfies OpenTabs) : '';
   useEffect(() => {
-    if (!loaded || isPlatformBuild) return;
-    setDraftStatus('saving');
-    const timer = setTimeout(() => { draftStore(doc).then(() => setDraftStatus('saved')).catch(() => setDraftStatus('draftFailed')); }, 500);
+    if (!openTabs) return;
+    const state = draft.current, { waiting, stored, closed } = state;
+    state.list = openTabs;
+    for (const tab of tabs) {
+      const value = tab.id === tabId ? doc : tab.doc;
+      if (stored.get(tab.id) === value) waiting.delete(tab.id); else waiting.set(tab.id, value);
+      const file = tab.id === tabId ? opened : tab.opened;
+      if (state.storedFiles.get(tab.id) === file?.text) state.files.delete(tab.id); else state.files.set(tab.id, file);
+    }
+    if (!waiting.size && !closed.size && !state.files.size && state.list === state.storedList) { showDraftStatus(); return; }
+    if (!state.failed) setDraftStatus('saving');
+    const wait = state.last + state.pause - Date.now();
+    if (wait <= 0) { flushDraft(); return; }
+    const timer = setTimeout(flushDraft, wait);
     return () => clearTimeout(timer);
-  }, [doc, loaded]);
+  }, [doc, opened, tabId, tabs, openTabs, flushDraft]);
+  useEffect(() => {
+    const leave = () => { flushDraft(); releaseDrafts(); };
+    const back = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); }; // brought back by the browser: another window may have the drafts now
+    window.addEventListener('pagehide', leave); window.addEventListener('pageshow', back); document.addEventListener('visibilitychange', flushDraft);
+    return () => { window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', back); document.removeEventListener('visibilitychange', flushDraft); };
+  }, [flushDraft]);
   useEffect(() => {
     let active = true; ready.current = false;
     renderDocument(transient??doc, undefined, displayScale).then(rendered => {
@@ -213,53 +430,110 @@ export default function App() {
     }).catch(fail);
     return () => { active = false; };
   }, [doc, transient, fail, displayScale]);
-  useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 5000); return () => clearTimeout(timer); }, [toast]);
+  useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), toastAction ? 12000 : 5000); return () => clearTimeout(timer); }, [toast, toastAction]);
 
   /** The document as a file: the exports and Docs use the same bytes. */
-  const encode = useCallback(async (format: DocsFormat | 'ifcxb'): Promise<Blob> => {
+  const encode = useCallback(async (format: DocsFormat | 'ifcxb', doc: PaintDocument, opened: Opened | null, made?: (opened: Opened) => void): Promise<Blob> => {
     if (format === 'ifcx' || format === 'ifcxb') {
-      const image = await renderDocument(doc);
-      return encodeRasterIfcx(rasterIfcx(doc.name, doc.width, doc.height, image.toDataURL('image/png')), format === 'ifcxb');
+      // With everything that was in the opened file.
+      const { text, opened: next } = await projectText(doc, opened, renderDocument, saver.merge), file = await encodeRasterIfcx(text, format === 'ifcxb');
+      made?.(next);
+      return file;
     }
     if (format === 'svg') {
-      let output = doc; const lastFill = doc.operations.findLastIndex(op => op.type === 'fill');
-      if (lastFill >= 0) { const prefix = await renderDocument({ ...doc, background: 'transparent', operations: doc.operations.slice(0, lastFill + 1) }); output = { ...doc, operations: [{ type: 'image', data: prefix.toDataURL('image/png'), sourceSize: { width: doc.width, height: doc.height } }, ...doc.operations.slice(lastFill + 1)] }; }
-      return new Blob([documentSvg(output)], { type: 'image/svg+xml' });
+      return new Blob([documentSvg(await fixFills(doc, renderDocument))], { type: 'image/svg+xml' });
     }
     const image = await renderDocument(format === 'jpeg' ? { ...doc, background: doc.background === 'transparent' ? '#ffffff' : doc.background } : doc);
     return new Promise<Blob>((resolve, reject) => image.toBlob(value => value ? resolve(value) : reject(new Error('Export failed')), `image/${format}`, .94));
-  }, [doc]);
-  const reportDocsSave = useCallback((outcome: SaveOutcome, saved: PaintDocument, asNewFile: boolean) => {
+  }, []);
+  const reportDocsSave = useCallback((id: string, outcome: SaveOutcome, saved: PaintDocument, asNewFile: boolean, opened: Opened | null) => {
     if (outcome.kind === 'download') { notify(`${t('docsDownloaded')} ${outcome.name}`); return; }
-    setDocsFile({ file: outcome.file, readOnly: false }); setDocsSavedDoc(saved);
+    patchTab(id, { docsFile: { file: outcome.file, readOnly: false }, savedDoc: saved, opened });
     if (outcome.copy) notify(`${t('docsCopy')} ${outcome.file.name}`);
     else notify(asNewFile ? `${t('docsSavedAs')} ${outcome.file.name}` : t('docsSaved'));
-  }, [notify, t]);
+  }, [notify, patchTab, t]);
   const openSaveAs = useCallback(() => {
     setSaveAsName((docsFile?.file.name ?? doc.name).replace(/\.(png|jpe?g|webp|svg|ifcxb?)$/i, ''));
-    setSaveAsFormat(formatOf(docsFile?.file.name ?? '') ?? 'png');
+    setSaveAsFormat(formatOf(docsFile?.file.name ?? '') ?? 'ifcx');
     setFileOpen(false); setModal('saveAs');
   }, [docsFile, doc.name]);
-  const save = useCallback(async () => {
-    if (docsHost) {
-      // In the workplace: a new version of the open file in Docs, in its own format; otherwise Save as.
-      if (!canSaveVersion(docsFile)) { openSaveAs(); return; }
-      const saving = doc;
-      setBusy(true);
-      try { reportDocsSave(await saveVersion(docsHost, docsFile, encode), saving, false); }
-      catch (error) { fail(hostErrorMessage(error)); }
-      finally { setBusy(false); }
-      return;
+  const lastFile = useRef<{ doc?: PaintDocument; format?: string; time: number }>({ time: 0 });
+  /** Whether this is a double click: the same drawing in the same format was asked for a moment ago. */
+  const twice = useCallback((format: string) => {
+    const { doc, format: before, time } = lastFile.current, now = performance.now();
+    lastFile.current = { doc: live.current.doc, format, time: now };
+    return doc === live.current.doc && before === format && now - time < 800 && !live.current.textBox;
+  }, []);
+  /** Saves in Docs; the tab keeps what is in the file now. An image is not a file to put a drawing back in. */
+  const saveInDocs = useCallback(async (id: string, base: PaintDocument, opened: Opened | null, asNewFile: boolean, write: (encode: (format: DocsFormat) => Promise<Blob>) => Promise<SaveOutcome>) => {
+    let next = opened;
+    const outcome = await write(format => encode(format, base, opened, made => { next = made; }));
+    reportDocsSave(id, outcome, base, asNewFile, next);
+    return outcome;
+  }, [encode, reportDocsSave]);
+  const reopen = useRef<(path: string) => void>(() => undefined);
+  /** The desktop app writes the file itself: once it has a place, saving goes there without asking. */
+  const saveOnDisk = useCallback(async (id: string, base: PaintDocument, opened: Opened | null, elsewhere: boolean) => {
+    const choose = (name: string) => { setBusy(false); return choosePath(name, 'ifcx'); }, named = () => `${fileName(base.name)}.ifcx`;
+    let path: string | null = opened?.path && !elsewhere ? opened.path : await choose(opened?.path || named());
+    for (let asked = false; ;) {
+      if (!path) return;
+      startBusy();
+      try {
+        const { opened: next, merged } = await saveProject(base, opened, path, renderDocument, disk), place = path;
+        patchTab(id, { savedDoc: base, opened: next });
+        if (merged) notify(t('savedMerged'), { label: t('showChanges'), run: () => reopen.current(place) }); else notify(t('projectSaved'));
+        return;
+      } catch (error) {
+        const refused = refusal(error);
+        if (refused?.why === 'not_allowed' && !asked) { asked = true; path = await choose(path); continue; } // after a restart the user points at the file once more
+        if (!refused?.clash) throw refused ? new Error(refused.why) : error;
+        // Which object it is about, as the user knows it.
+        const places = base.operations.filter(op => op.id && refused.why.includes(op.id)).map(op => op.type === 'text' ? `${t('text')} “${op.text.slice(0, 30)}”` : t(op.type));
+        notify(`${t('clash')} ${[...new Set(places)].join(', ') || refused.why.split(': ').pop()}`, { label: t('saveAs'), run: () => saveAgain.current(true) });
+        return;
+      }
     }
+  }, [startBusy, patchTab, notify, t]);
+  const saveAgain = useRef<(elsewhere: boolean) => void>(() => undefined);
+  const save = useCallback(async (elsewhere = false) => {
+    if (live.current.busy || twice('save')) return; // a second click while the first is saving
+    const { docsFile: file } = live.current;
+    // In the workplace: a new version of the open file in Docs, in its own format; otherwise Save as.
+    if (docsHost && !canSaveVersion(file)) { openSaveAs(); return; }
     try {
-      if (await saveFile(`${doc.name}.ifcx`, await encode('ifcx'), 'ifcx')) notify(t('projectSaved'));
-    } catch (error) { fail(error); }
-  }, [doc, docsHost, docsFile, encode, openSaveAs, reportDocsSave, fail, notify, t]);
-  const exportPng = useCallback(async () => {
+      const { id, base, opened } = await prepare();
+      if (docsHost) { await saveInDocs(id, base, opened, false, write => saveVersion(docsHost, file!, write)); return; }
+      if (isDesktop()) { await saveOnDisk(id, base, opened, elsewhere); return; }
+      let next = opened;
+      const content = await encode('ifcx', base, opened, made => { next = opened && made; }); setBusy(false);
+      if (await saveFile(`${base.name}.ifcx`, content, 'ifcx')) { patchTab(id, { savedDoc: base, opened: next }); notify(t('projectSaved')); }
+    } catch (error) { fail(docsHost ? hostErrorMessage(error) : error); }
+    finally { setBusy(false); }
+  }, [docsHost, encode, openSaveAs, prepare, twice, saveInDocs, saveOnDisk, patchTab, fail, notify, t]);
+  saveAgain.current = elsewhere => { lastFile.current.time = 0; void save(elsewhere); };
+  exportToDocs.current = async ({ naam, formaat }) => {
+    if (!docsHost) throw new Error('geen_docs: Paint is hier niet met Docs verbonden');
+    const { docsFile: file } = live.current, readOnly = file?.readOnly; // canSaveVersion makes `file` null for TypeScript
+    if (naam === undefined && !canSaveVersion(file)) throw new Error(`opslaan_als_nodig: ${readOnly === undefined ? 'er is nog geen bestand' : readOnly ? 'het bestand is alleen-lezen' : 'Paint schrijft dit formaat niet'}; geef een naam`);
     try {
-      if (await saveFile(`${doc.name}.png`, await encode('png'), 'png')) notify(t('exportDone'));
+      // The tab in front now is the one that is saved, whatever comes in front meanwhile.
+      const { id, base, opened } = await prepare();
+      const outcome = await saveInDocs(id, base, opened, naam !== undefined, write => naam === undefined ? saveVersion(docsHost, file!, write) : saveAsInDocs(docsHost, naam, formaat ?? 'png', write));
+      return outcome.kind === 'download' ? { gedownload: outcome.name } : { naam: outcome.file.name, versie: outcome.file.version, kopie: outcome.copy };
+    } catch (error) { throw new Error(`docs_weigert: ${hostErrorMessage(error)}`); }
+    finally { setBusy(false); }
+  };
+  const exportAs = useCallback(async (format: DocsFormat | 'ifcxb') => {
+    if (live.current.busy || twice(format)) return;
+    const extension = format === 'jpeg' ? 'jpg' : format;
+    try {
+      const { base, opened } = await prepare(), content = await encode(format, base, opened); setBusy(false);
+      if (await saveFile(`${base.name}.${extension}`, content, extension) && format === 'png') notify(t('exportDone'));
     } catch (error) { fail(error); }
-  }, [doc, encode, fail, notify, t]);
+    finally { setBusy(false); }
+  }, [encode, prepare, twice, fail, notify, t]);
+  const exportPng = () => exportAs('png');
   const fit = useCallback(() => {
     const box = workspace.current?.getBoundingClientRect();
     if (box) setZoom(Math.max(10, Math.min(400, Math.floor(Math.min((box.width - 48) / doc.width, (box.height - 112) / doc.height) * 100))));
@@ -328,15 +602,20 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.isComposing) {
         e.preventDefault();
+        if (question) { answer(false); return; }
+        if (modal || fileOpen) { setModal(''); setFileOpen(false); return; } // only that
         gesture.current = null; objectDrag.current = null;
         clearPreview();
-        setTextBox(null); setTransient(null); setFileOpen(false); setModal('');
+        setTextBox(null); setTransient(null);
         setTool('select');
         if ((e.target as HTMLElement).matches('input, textarea, select')) (e.target as HTMLElement).blur();
         return;
       }
-      if ((e.target as HTMLElement).closest('input, textarea, select, dialog') || modal || busy) return;
-      if(e.key==='Delete' && selection!==null && tool==='select'){e.preventDefault();commit({...doc,operations:selection==='all'?[]:doc.operations.filter((_,i)=>i!==selection)});setSelection(null);return;}
+      const target = e.target as HTMLElement, typing = target.closest('textarea, select, input:not([type=range], [type=checkbox], [type=color])') !== null, command = (e.ctrlKey || e.metaKey) && ['s', 'o'].includes(e.key.toLowerCase());
+      if (command) e.preventDefault(); // never the page of the browser itself
+      // Saving works while typing too; the other keys belong to the field. A slider only needs the arrows.
+      if (target.closest('dialog') || modal || fileOpen || busy || question || objectDrag.current || (typing && !command)) return;
+      if(e.key==='Delete' && selection!==null && tool==='select' && !(e.target as HTMLElement).closest('.document-tabs')){e.preventDefault();void removeSelected();return;}
       if(e.key==='F11'){e.preventDefault();setFocus(value=>!value);return;}
       if (e.ctrlKey || e.metaKey) {
         const key = e.key.toLowerCase();
@@ -347,7 +626,7 @@ export default function App() {
           clearPreview();
           setTool('select'); setSelection('all');
         }
-        if (key === 's') { if (e.shiftKey && docsHost) openSaveAs(); else void save(); }
+        if (key === 's') { if (e.shiftKey && docsHost) openSaveAs(); else void save(e.shiftKey); }
         if (key === 'o') chooseFile();
         if (key === 'z') e.shiftKey ? redo() : undo();
         if (key === 'y') redo();
@@ -359,11 +638,17 @@ export default function App() {
       }
     };
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
-  }, [save, undo, redo, modal, busy, selection,tool,commit,doc,size,docsHost,openSaveAs]);
+  }, [save, undo, redo, modal, fileOpen, busy, question, answer, selection,tool,commit,doc,size,docsHost,openSaveAs]);
 
+  const presses = useRef<{ before?: Press; last?: Press }>({});
+  useEffect(() => {
+    const press = (event: globalThis.PointerEvent) => { presses.current = { before: presses.current.last, last: { time: event.timeStamp, x: event.clientX, y: event.clientY, drawing: event.target === preview.current } }; };
+    window.addEventListener('pointerdown', press, true); return () => window.removeEventListener('pointerdown', press, true);
+  }, []);
   function location(e: PointerEvent<HTMLCanvasElement>): Point {
     const rect = e.currentTarget.getBoundingClientRect();
-    return { x: Math.round((e.clientX - rect.left) * doc.width / rect.width), y: Math.round((e.clientY - rect.top) * doc.height / rect.height) };
+    const near = (value: number, size: number) => Math.max(-size, Math.min(2 * size, 8000, Math.round(value))); // a drawing has no room for more
+    return { x: near((e.clientX - rect.left) * doc.width / rect.width, doc.width), y: near((e.clientY - rect.top) * doc.height / rect.height, doc.height) };
   }
   function clearPreview() {
     const c = preview.current, ctx = c?.getContext('2d'); if (!c || !ctx) return;
@@ -378,32 +663,41 @@ export default function App() {
     else drawOperation(ctx, gesture.current);
   }
   function pointerDown(e: PointerEvent<HTMLCanvasElement>) {
-    if ((!ready.current&&!objectDrag.current) || busy || e.button !== 0 || gesture.current || textBox) return;
+    // The second half of a double click on a button in a window or menu that has closed: not meant for the drawing.
+    const { before } = presses.current;
+    if (before && !before.drawing && e.timeStamp - before.time < 500 && Math.hypot(e.clientX - before.x, e.clientY - before.y) < 8) return;
+    // Only the color picker reads the screen; the rest need not wait until the last change is on it.
+    if ((tool === 'picker' && !ready.current) || busy || !loaded || e.button !== 0 || gesture.current || textBox) return;
     const at = location(e); setPosition(at); e.currentTarget.setPointerCapture(e.pointerId);
     const style = { color, size, opacity: opacity / 100 };
     if(tool==='select') {
       const selectedBounds=selection==='all'?allBounds(doc):typeof selection==='number'?boundsFor(doc.operations[selection]):null;
-      const nearCorner=selectedBounds&&Math.hypot(at.x-selectedBounds.x-selectedBounds.width,at.y-selectedBounds.y-selectedBounds.height)<12*100/zoom;
+      const handle=handleAt(at);
       const inGroup=selection==='all'&&selectedBounds&&at.x>=selectedBounds.x&&at.x<=selectedBounds.x+selectedBounds.width&&at.y>=selectedBounds.y&&at.y<=selectedBounds.y+selectedBounds.height;
-      if(selection==='all'&&(inGroup||nearCorner)){
+      if(selection==='all'&&(inGroup||handle)){
         const operations=doc.operations;
-        objectDrag.current={indices:operations.map((_,i)=>i),at,operations,bounds:selectedBounds!,resize:!!nearCorner,next:operations};
+        objectDrag.current={indices:operations.map((_,i)=>i),at,operations,bounds:selectedBounds!,handle,from:operations,next:operations};
         return;
       }
-      const index=nearCorner&&typeof selection==='number'?selection:[...doc.operations.keys()].reverse().find(i=>{const b=boundsFor(doc.operations[i]);return b&&at.x>=b.x-5&&at.x<=b.x+b.width+5&&at.y>=b.y-5&&at.y<=b.y+b.height+5;});
+      // A fill in an object is picked up with that object; any other fill only where there is nothing else.
+      const order=[...doc.operations.keys()].reverse(),isFill=(i:number)=>doc.operations[i].type==='fill';
+      const index=handle&&typeof selection==='number'?selection:[...order.filter(i=>!isFill(i)),...order.filter(i=>isFill(i)&&!isAttached(doc.operations,doc.operations[i]))].find(i=>{const b=boundsFor(doc.operations[i]);return b&&at.x>=b.x-5&&at.x<=b.x+b.width+5&&at.y>=b.y-5&&at.y<=b.y+b.height+5;});
       setSelection(index??null);
-      if(index!==undefined){const operation=doc.operations[index],bounds=boundsFor(operation)!;objectDrag.current={indices:[index],at,operations:[operation],bounds,resize:!!nearCorner,next:[operation]};if('color' in operation)setColor(operation.color);if('size' in operation){setSize(operation.size);setOpacity(operation.opacity*100);}if('filled' in operation)setFilled(operation.filled);if(operation.type==='text'){setTextFont(operation.fontFamily||'sans-serif');setTextBold(!!operation.bold);}}
+      if(index!==undefined){const operation=doc.operations[index],bounds=boundsFor(operation)!,indices=withFills(doc.operations,index),operations=indices.map(i=>doc.operations[i]);
+        // A fill of the whole canvas can be selected to delete it, but does not slide along with every drag.
+        if(operation.type!=='fill'||bounds.width<doc.width||bounds.height<doc.height)objectDrag.current={indices,at,operations,bounds,handle,from:doc.operations,next:operations};
+        if('color' in operation)setColor(operation.color);if('size' in operation){setSize(operation.size);setOpacity(Math.round(operation.opacity*100));}if('filled' in operation)setFilled(operation.filled);if(operation.type==='text'){setTextFont(operation.fontFamily||'sans-serif');setTextBold(!!operation.bold);}}
       return;
     }
     if (tool === 'picker') {
       const pixel = canvas.current!.getContext('2d')!.getImageData(Math.max(0, Math.min(canvas.current!.width - 1, Math.round(at.x * canvas.current!.width / doc.width))), Math.max(0, Math.min(canvas.current!.height - 1, Math.round(at.y * canvas.current!.height / doc.height))), 1, 1).data;
       setColor('#' + Array.from(pixel.slice(0, 3)).map(c => c.toString(16).padStart(2, '0')).join('')); setTool('brush'); return;
     }
-    if (tool === 'fill') { add({ type: 'fill', at, color }); return; }
+    if (tool === 'fill') { void add({ type: 'fill', at, color }); return; }
     if (tool === 'text') {
       const index=doc.retainVectors?[...doc.operations.keys()].reverse().find(i=>{const op=doc.operations[i],b=boundsFor(op);return op.type==='text'&&b&&at.x>=b.x&&at.x<=b.x+b.width&&at.y>=b.y&&at.y<=b.y+b.height;}):undefined;
       const existing=index!==undefined?doc.operations[index]:null;
-      if(existing?.type==='text'){setText(existing.text);setSize(existing.size);setColor(existing.color);setTextFont(existing.fontFamily||'sans-serif');setTextBold(!!existing.bold);setTextBox({at:boundsFor(existing)!,index});}
+      if(existing?.type==='text'){setText(existing.text);setSize(existing.size);setOpacity(Math.round(existing.opacity*100));setColor(existing.color);setTextFont(existing.fontFamily||'sans-serif');setTextBold(!!existing.bold);setTextBox({at:boundsFor(existing)!,index,from:doc.operations});}
       else {setText('');if(size<24)setSize(32);setTextBox({at});}
       return;
     }
@@ -411,89 +705,204 @@ export default function App() {
     else gesture.current = { type: tool === 'crop' ? 'rectangle' : tool, from: at, to: at, filled: tool === 'crop' ? false : filled, ...style, ...(tool === 'crop' ? { color: '#2563eb', size: 1, opacity: 1 } : {}) };
     previewGesture();
   }
+  /** The objects of a drag as they are with the pointer where it was last. The same list when nothing changed. */
+  function dragged(drag:NonNullable<typeof objectDrag.current>):Operation[]{
+    const last=drag.last;if(!last)return drag.operations;
+    const {at}=last;
+    const b=drag.bounds,boxes=drag.operations.map(boundsFor).filter((box):box is Bounds=>box!==null),margin=grip();
+    const across=boxes.map(box=>({start:box.x,size:box.width})),down=boxes.map(box=>({start:box.y,size:box.height}));
+    const dx=at.x-drag.at.x,dy=at.y-drag.at.y;
+    if(!dx&&!dy)return drag.operations;
+    let matrix:Matrix=[1,0,0,1,moveInView(across,doc.width,margin,dx),moveInView(down,doc.height,margin,dy)];
+    const main=drag.operations.find(op=>op.type!=='fill'),single=drag.indices.length===1||typeof selection==='number'?main:undefined;
+    if(drag.handle==='from'||drag.handle==='to'){
+      if(main?.type!=='line')return drag.operations;
+      const other=transformPoint(main[drag.handle==='from'?'to':'from'],main.transform);
+      const end={x:Math.max(0,Math.min(doc.width,at.x)),y:Math.max(0,Math.min(doc.height,at.y))};
+      return [moveEnd(main,drag.handle,last.straight?straight(other,end):end)];
+    }
+    if(drag.handle){
+      const {x,y}=drag.handle,originX=x<0?b.x+b.width:b.x,originY=y<0?b.y+b.height:b.y;
+      let [lowX,highX]=scaleInView(across,doc.width,margin,originX),[lowY,highY]=scaleInView(down,doc.height,margin,originY);
+      // Not smaller than the line itself is thick: it would creep to the side.
+      const inner=single&&operationBounds(single);
+      if(inner&&(single.type==='rectangle'||single.type==='ellipse')){lowX=Math.min(1,Math.max(lowX,(b.width-inner.width+1)/b.width));lowY=Math.min(1,Math.max(lowY,(b.height-inner.height+1)/b.height));}
+      let sx=x?(b.width+x*dx)/b.width:1,sy=y?(b.height+y*dy)/b.height:1;
+      // A photo or a text keeps its proportions at the corners; other things with Shift.
+      if(x&&y&&(last.straight||single?.type==='image'||single?.type==='text'))sx=sy=Math.max(lowX,lowY,Math.min(highX,highY,Math.abs(sx-1)>Math.abs(sy-1)?sx:sy));
+      else {if(x)sx=Math.max(lowX,Math.min(highX,sx));if(y)sy=Math.max(lowY,Math.min(highY,sy));}
+      if(single&&(single.type==='rectangle'||single.type==='ellipse')){
+        const made=reshape(single,drag.operations.filter(op=>op!==single),{x:originX+(b.x-originX)*sx,y:originY+(b.y-originY)*sy,width:b.width*sx,height:b.height*sy});
+        let fill=0;return drag.operations.map(op=>op===single?made.shape:made.fills[fill++]);
+      }
+      matrix=[sx,0,0,sy,originX*(1-sx),originY*(1-sy)];
+    }
+    return drag.operations.map(op=>transformedOperation(op,matrix,doc));
+  }
+  /** Puts what was dragged in the drawing. A fill that is still coming goes first: it belongs where the object was. */
+  async function drop(drag:NonNullable<typeof objectDrag.current>){
+    const id=live.current.tabId;
+    if(fills.current.jobs.some(job=>job.id===id)){
+      startBusy();
+      try{await fills.current.last;}finally{setBusy(false);}
+      if(live.current.tabId!==id){setTransient(null);return;}
+    }
+    if(live.current.doc.operations!==drag.from){ // changed during the drag
+      const main=drag.indices.find(i=>drag.operations[drag.indices.indexOf(i)].type!=='fill')??drag.indices[0],at=follow(drag.from,live.current.doc.operations,main);
+      if(at<0){setTransient(null);return;}
+      const all=drag.indices.length>1&&selection==='all',operations=live.current.doc.operations;
+      drag.indices=all?operations.map((_,i)=>i):withFills(operations,at);drag.operations=drag.indices.map(i=>operations[i]);drag.next=dragged(drag);
+    }
+    setTransient(null);
+    if(drag.next.every((op,i)=>op===drag.operations[i]))return;
+    const {doc:now}=live.current,main=drag.next.find(op=>op.type!=='fill')??drag.next[0],to=boundsFor(main);
+    let operations=now.operations.map((op,i)=>{const index=drag.indices.indexOf(i);return index<0?op:drag.next[index];});
+    if(!drag.handle&&to&&drag.indices.length<operations.length)operations=onTop(operations,drag.indices,drag.bounds,to,boundsFor);
+    commit({...now,operations});
+    if(typeof selection==='number')setSelection(operations.indexOf(main));
+  }
   function pointerMove(e: PointerEvent<HTMLCanvasElement>) {
     const at = location(e); setPosition(at);
     const drag=objectDrag.current;
+    if(!drag){const handle=tool==='select'?handleAt(at):null;e.currentTarget.style.cursor=!handle?'':typeof handle==='string'?'crosshair':!handle.y?'ew-resize':!handle.x?'ns-resize':handle.x===handle.y?'nwse-resize':'nesw-resize';}
     if(drag){
-      const dx=at.x-drag.at.x,dy=at.y-drag.at.y,b=drag.bounds;
-      let matrix:Matrix=[1,0,0,1,dx,dy];
-      if(drag.resize){let sx=Math.max(.05,(b.width+dx)/b.width),sy=Math.max(.05,(b.height+dy)/b.height);if(e.shiftKey)sx=sy=Math.max(sx,sy);matrix=[sx,0,0,sy,b.x*(1-sx),b.y*(1-sy)];}
-      drag.next=drag.operations.map(op=>transformedOperation(op,matrix,doc));
+      drag.last={at,straight:e.shiftKey};drag.next=dragged(drag);
+      if(drag.next===drag.operations){setTransient(null);return;} // back where it was: nothing to undo
       setTransient({...doc,operations:doc.operations.map((op,i)=>{const index=drag.indices.indexOf(i);return index<0?op:drag.next[index];})});return;
     }
     const op = gesture.current; if (!op) return;
-    if (op.type === 'brush' || op.type === 'eraser') { if (op.points.length < 20000) op.points.push(at); }
+    if (op.type === 'brush' || op.type === 'eraser') { const end = op.points[op.points.length - 1]; if (op.points.length < 20000 && (at.x !== end.x || at.y !== end.y)) op.points.push(at); }
     else if ('to' in op) {
       op.to = at;
       if (e.shiftKey) {
-        if (op.type === 'line') { const distance = Math.hypot(at.x - op.from.x, at.y - op.from.y); const angle = Math.round(Math.atan2(at.y - op.from.y, at.x - op.from.x) / (Math.PI / 4)) * Math.PI / 4; op.to = { x: op.from.x + Math.cos(angle) * distance, y: op.from.y + Math.sin(angle) * distance }; }
+        if (op.type === 'line') op.to = straight(op.from, at);
         else { const d = Math.max(Math.abs(at.x - op.from.x), Math.abs(at.y - op.from.y)); op.to = { x: op.from.x + Math.sign(at.x - op.from.x) * d, y: op.from.y + Math.sign(at.y - op.from.y) * d }; }
       }
     }
     previewGesture();
   }
   function pointerUp(e: PointerEvent<HTMLCanvasElement>) {
-    if(objectDrag.current){const drag=objectDrag.current;objectDrag.current=null;setTransient(null);if(drag.next.some((op,i)=>op!==drag.operations[i]))commit({...doc,operations:doc.operations.map((op,i)=>{const index=drag.indices.indexOf(i);return index<0?op:drag.next[index];})});}
+    if(objectDrag.current){const drag=objectDrag.current;objectDrag.current=null;void drop(drag).catch(fail);}
     const op = gesture.current; gesture.current = null;
     clearPreview();
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    if (op) { try { if (tool === 'crop' && 'from' in op) void transform('crop', op.from, op.to); else add(op); } catch (error) { fail(error); } }
+    // A click without dragging: a shape nobody can see, or a crop to a few pixels.
+    if (op && 'from' in op && Math.hypot(op.to.x - op.from.x, op.to.y - op.from.y) < 3 * 100 / zoom) return;
+    if (op) { try { if (tool === 'crop' && 'from' in op) void transform('crop', op.from, op.to); else void add(op); } catch (error) { fail(error); } }
   }
-  function boundsFor(op:Operation){return operationBounds(op.type==='image'?{...op,sourceSize:op.sourceSize||{width:doc.width,height:doc.height}}:op);}
+  /** The end of a line from `from` towards `to`, in steps of 45°. */
+  function straight(from:Point,to:Point):Point{
+    const distance=Math.hypot(to.x-from.x,to.y-from.y),angle=Math.round(Math.atan2(to.y-from.y,to.x-from.x)/(Math.PI/4))*Math.PI/4;
+    return {x:from.x+Math.cos(angle)*distance,y:from.y+Math.sin(angle)*distance};
+  }
+  /** The corner, side or line end of the selection at this point. */
+  function handleAt(at:Point):Handle|null{
+    if(selection===null)return null;
+    const op=typeof selection==='number'?doc.operations[selection]:null,box=op?boundsFor(op):allBounds(doc),reach=11*100/zoom;
+    if(!box||selection==='all'&&!doc.operations.length)return null;
+    // The nearest, and in a small object only outside its middle: there it is picked up.
+    const away=(point:Point)=>Math.hypot(at.x-point.x,at.y-point.y),middle=away({x:box.x+box.width/2,y:box.y+box.height/2});
+    const [near]=handlesOf(op,box,100/zoom).filter(item=>away(item.at)<Math.min(reach,middle)).sort((a,b)=>away(a.at)-away(b.at));
+    return near?.handle??null;
+  }
+  /** What always stays in sight of an object: enough to pick it up again, at any zoom. */
+  const grip=()=>24*100/zoom;
+  /** Selects an object from the list; one that is out of sight comes back onto the canvas. */
+  function selectFromList(index:number){
+    if(live.current.busy)return;
+    void applyText();
+    const {doc}=live.current,op=doc.operations[index];
+    const owner=op.type==='fill'&&op.on?doc.operations.findIndex(item=>item.type!=='fill'&&item.id===op.on):-1,target=owner>=0?owner:index,box=boundsFor(doc.operations[target]);
+    setTool('select');setSelection(box?target:null);setTextBox(null);
+    if(!box)notify(t('notSelectable'));
+    const back=box&&moveBack(box,doc,grip());
+    if(!back)return;
+    const along=new Set(withFills(doc.operations,target));
+    commit({...doc,operations:doc.operations.map((item,i)=>along.has(i)?transformedOperation(item,[1,0,0,1,back.x,back.y],doc):item)});notify(t('broughtBack'));
+  }
+  function boundsFor(op:Operation){return visibleBounds(op.type==='image'?{...op,sourceSize:op.sourceSize||{width:doc.width,height:doc.height}}:op);}
   function allBounds(document:PaintDocument):Bounds {
     const bounds=document.operations.map(boundsFor).filter((value):value is Bounds=>value!==null);
     if(!bounds.length)return {x:0,y:0,width:document.width,height:document.height};
     const x=Math.min(...bounds.map(b=>b.x)),y=Math.min(...bounds.map(b=>b.y));
     return {x,y,width:Math.max(...bounds.map(b=>b.x+b.width))-x,height:Math.max(...bounds.map(b=>b.y+b.height))-y};
   }
-  function applyText(){
-    if(!textBox||!text.trim())return;
-    const existing=textBox.index!==undefined?doc.operations[textBox.index]:null;
-    const op:Operation={...(existing?.type==='text'?existing:{type:'text',at:textBox.at}),text,color,size:Math.max(1,size),opacity:opacity/100,fontFamily:textFont,bold:textBold};
-    if(textBox.index!==undefined)commit({...doc,operations:doc.operations.map((operation,i)=>i===textBox.index?op:operation)});else add(op);
-    setTextBox(null);
+  /** Deletes the selection, with the fills in it. */
+  async function removeSelected(){
+    if(selection===null)return;
+    const id=live.current.tabId,from=doc.operations;
+    if(selection==='all')dropFills(id);
+    else if(fills.current.jobs.some(job=>job.id===id))try{startBusy();await fills.current.last;}finally{setBusy(false);}
+    const {doc:now}=live.current,index=selection==='all'?0:now.operations===from?selection:follow(from,now.operations,selection);
+    if(live.current.tabId!==id||index<0)return;
+    const remove=selection==='all'?null:new Set(withFills(now.operations,index));
+    commit({...now,operations:remove?now.operations.filter((_,i)=>!remove.has(i)):[]});setSelection(null);
+  }
+  async function recolorSelected(){
+    if(typeof selection!=='number'||live.current.busy)return;
+    const from=doc.operations;
+    try{
+      const {id,base}=await prepare(),index=follow(from,base.operations,selection),op=base.operations[index];
+      if(op?.type==='fill'){const changed=await recolorFill(op,color,renderDocument);finish(id,base,{...base,operations:base.operations.map((item,i)=>i===index?changed:item)});}
+    }catch(error){fail(error);}finally{setBusy(false);}
+  }
+  /** Fills that are still coming, for a drawing that is emptied. */
+  function dropFills(id:string){for(const job of fills.current.jobs)if(job.id===id)job.cancelled=true;}
+  async function clearCanvas(){
+    const id=live.current.tabId;
+    if(!await ask('clearConfirm','clear')||live.current.tabId!==id)return;
+    dropFills(id);commit({...live.current.doc,operations:[]});setSelection(null);
   }
   async function transform(action:TransformAction,from?:Point,to?:Point){
-    setBusy(true);
+    if(live.current.busy)return;
     try{
-      commit(await transformDocument(doc,action,renderDocument,{width:newWidth,height:newHeight,from,to}));setSelection(null);setModal('');if(action==='crop')setTool('brush');
+      const {id,base}=await prepare();
+      if(finish(id,base,await transformDocument(base,action,renderDocument,{width:newWidth,height:newHeight,from,to})))setSelection(null);
+      setModal('');if(action==='crop')setTool('brush');
     }catch(error){fail(error);}finally{setBusy(false);}
   }
   async function filterImage(kind:FilterKind){
-    setBusy(true);try{commit(await filterDocument(doc,kind,renderDocument,corrections));setSelection(null);setModal('');}catch(error){fail(error);}finally{setBusy(false);}
-  }
-  async function exportOther(format:'svg'|'jpeg'|'webp'|'ifcx'|'ifcxb'){
-    try{
-      await saveFile(`${doc.name}.${format==='jpeg'?'jpg':format}`,await encode(format),format==='jpeg'?'jpg':format);
-    }catch(error){fail(error);}
+    if(live.current.busy)return;
+    try{const {id,base}=await prepare();if(finish(id,base,await filterDocument(base,kind,renderDocument,corrections)))setSelection(null);setModal('');}catch(error){fail(error);}finally{setBusy(false);}
   }
   async function setVectorMode(enabled:boolean){
-    if(enabled){commit({...doc,retainVectors:true});return;}
-    setBusy(true);try{const image=await renderDocument({...doc,background:'transparent'});commit({...doc,retainVectors:false,operations:doc.operations.length?[{type:'image',data:image.toDataURL('image/png'),sourceSize:{width:doc.width,height:doc.height}}]:[]});setSelection(null);}catch(error){fail(error);}finally{setBusy(false);}
+    try{const {id,base:doc}=await prepare();
+    if(enabled){finish(id,doc,{...doc,retainVectors:true});return;}
+    const image=await renderDocument({...doc,background:'transparent'});finish(id,doc,{...doc,retainVectors:false,operations:doc.operations.length?[{type:'image',data:image.toDataURL('image/png'),sourceSize:{width:doc.width,height:doc.height}}]:[]});setSelection(null);}catch(error){fail(error);}finally{setBusy(false);}
   }
   async function showFormats(){setModal('formats');if(formats.length)return;setBusy(true);try{setFormats((await supportedFormats()).formats);}catch(error){fail(error);}finally{setBusy(false);}}
-  /** Open an image or IFCX project; returns the new document, or null when nothing was opened. */
-  async function openFile(file?: File, confirmReplace = doc.operations.length > 0): Promise<PaintDocument | null> {
+  /** Open an image or IFCX project in a tab; returns the new document and what to tell the user, or null when nothing was opened. */
+  async function openFile(file?: File, show?: (next: PaintDocument, opened: Opened | null) => PaintDocument): Promise<{ doc: PaintDocument; message: string } | null> {
     if (!file) return null;
-    setBusy(true);
+    // After what is still being done: a file the system hands over may come at any moment.
+    while (live.current.busy || !live.current.loaded) await new Promise(resolve => setTimeout(resolve, 50));
+    const path = (file as { path?: string }).path ?? '', here = () => allTabs().find(tab => path && tab.opened?.path === path), already = here();
+    if (already && isUnsaved(already)) { void applyText(); showTab(allTabs(), already.id); notify(`${t('docsAlreadyOpen')} ${file.name}`); return { doc: already.doc, message: '' }; }
+    startBusy();
     try {
-      if (file.size > 64_000_000) throw new Error('File exceeds 64 MB');
-      if(/\.ifcxb?$/i.test(file.name)){
-        const image=await readRasterIfcx(new Uint8Array(await file.arrayBuffer()));
-        file=new File([image.bytes as BlobPart],`${image.name}.png`,{type:'image/png'});
+      const project=/\.ifcxb?$/i.test(file.name);let drawing:PaintDocument|undefined,from:Opened|null=null,told='';
+      if (file.size > (project?maxIfcxBytes:64_000_000)) throw new Error(`File exceeds ${project?128:64} MB`);
+      if(project){
+        // In a browser the part that saves has to be there before the network may be gone.
+        if (!isDesktop()) saver.ready().catch(() => {});
+        const found = await openProject(await textOfIfcx(new Uint8Array(await file.arrayBuffer())), renderDocument, file.name.replace(/\.ifcxb?$/i, ''), live.current.doc.retainVectors);
+        // Saving an .ifcxb gives an .ifcx next to it.
+        drawing = found.doc; from = { ...found.opened, path: /\.ifcx$/i.test(path) ? path : '' }; if (found.empty) told = ` · ${t('nothingYet')}`;
       }
-      let next: PaintDocument;
-      {
+      let next: PaintDocument,resized='';
+      if(drawing)next=drawing;
+      else {
         const decoded=await decodeFile(file);
         next=newDocument(decoded.width,decoded.height,file.name.replace(/\.[^.]+$/,''));
-        next.background='transparent';next.retainVectors=doc.retainVectors;
+        next.background='transparent';next.retainVectors=live.current.doc.retainVectors;
         next.operations=[{type:'image',data:await bytesToDataUrl(decoded.bytes),sourceSize:{width:decoded.width,height:decoded.height}}];
         next=documentSchema.parse(next);
-        if(decoded.original.width!==decoded.width||decoded.original.height!==decoded.height)notify(`${decoded.original.width} × ${decoded.original.height} → ${decoded.width} × ${decoded.height} px`);
+        if(decoded.original.width!==decoded.width||decoded.original.height!==decoded.height)resized=` · ${t('resized')} ${decoded.original.width} × ${decoded.original.height} → ${decoded.width} × ${decoded.height} px`;
       }
-      if (confirmReplace && !window.confirm(t('replaceConfirm'))) return null;
-      const opened = commit(next); setRemote(null); notify(t('opened'));
-      return opened;
+      const tab = here(), add = (next: PaintDocument) => openTab(next, { savedDoc: next, opened: from }, true);
+      const opened = show ? show(next, from) : !tab ? add(next) : (() => { void applyText(); showTab(allTabs(), tab.id); const again = commit(next); patchTab(tab.id, { savedDoc: again, opened: from && nowShowing(from, again) }); return again; })();
+      notify(t('opened') + resized + told);
+      return { doc: opened, message: resized + told };
     } catch (error) { fail(error); return null; }
     finally { setBusy(false); if (input.current) input.current.value = ''; if (projectInput.current) projectInput.current.value = ''; }
   }
@@ -503,9 +912,9 @@ export default function App() {
     if (!/\.ifcxb?$/i.test(file.name)) { await (docs ? showDocsFile(docs) : openFile(file)); return; }
     setBusy(true);
     try {
-      if (file.size > 64_000_000) throw new Error('File exceeds 64 MB');
-      const image = await readRasterIfcx(new Uint8Array(await file.arrayBuffer()));
-      setChosen({ file, width: image.width, height: image.height, schemaVersion: image.schemaVersion, docs }); setModal('openIfcx');
+      if (file.size > maxIfcxBytes) throw new Error('File exceeds 128 MB');
+      const image = readIfcxText(await textOfIfcx(new Uint8Array(await file.arrayBuffer())));
+      setChosen({ file, width: image.width, height: image.height, schemaVersion: image.schemaVersion, empty: !image.drawing && !image.uri, docs }); setModal('openIfcx');
     } catch (error) { fail(error); }
     finally { setBusy(false); if (input.current) input.current.value = ''; if (projectInput.current) projectInput.current.value = ''; }
   }
@@ -523,10 +932,19 @@ export default function App() {
     catch (error) { fail(hostErrorMessage(error)); }
   }
   async function showDocsFile(opened: OpenedDocsFile) {
-    const next = await openFile(asFile(opened), docsDirty && doc.operations.length > 0);
+    // The file is in one tab only: two tabs would save over each other.
+    const find = () => allTabs().find(tab => tab.docsFile?.file.id === opened.file.id), already = find(), docsFile = { file: opened.file, readOnly: opened.readOnly };
+    if (already && isUnsaved(already)) { void applyText(); showTab(allTabs(), already.id); setModal(''); notify(`${t('docsAlreadyOpen')} ${opened.file.name}`); return; }
+    const next = await openFile(asFile(opened), (drawing, from) => {
+      const now = find(); // looked up again: a double click opens it twice
+      if (!now) return openTab(drawing, { docsFile, savedDoc: drawing, opened: from }, true);
+      void applyText(); showTab(allTabs(), now.id);
+      const reloaded = commit(drawing); patchTab(now.id, { docsFile, savedDoc: reloaded, opened: from && nowShowing(from, reloaded) });
+      return reloaded;
+    });
     if (!next) return;
-    setDocsFile({ file: opened.file, readOnly: opened.readOnly }); setDocsSavedDoc(next); setModal('');
-    notify(opened.readOnly ? t('docsReadOnly') : `${t('docsOpened')}: ${opened.file.name}`);
+    setModal('');
+    notify((opened.readOnly ? t('docsReadOnly') : `${t('docsOpened')}: ${opened.file.name}`) + next.message);
   }
   async function showDocsOpen() {
     if (!docsHost) return;
@@ -535,9 +953,7 @@ export default function App() {
   }
   async function submitSaveAs() {
     if (!docsHost) return;
-    const saving = doc;
-    setBusy(true);
-    try { const outcome = await saveAsInDocs(docsHost, saveAsName, saveAsFormat, encode); setModal(''); reportDocsSave(outcome, saving, true); }
+    try { const { id, base, opened } = await prepare(); await saveInDocs(id, base, opened, true, write => saveAsInDocs(docsHost, saveAsName, saveAsFormat, write)); setModal(''); }
     catch (error) { fail(hostErrorMessage(error)); }
     finally { setBusy(false); }
   }
@@ -547,36 +963,90 @@ export default function App() {
   }
   async function apiAction(action: 'list' | 'push' | 'pull') {
     setApiBusy(true);
+    const from = live.current.tabId;
     try {
       if (action === 'list') { setRemoteList(await api('/v1/documents')); notify(t('connected')); }
       if (action === 'push') {
         const result: Remote = remote ? await api(`/v1/documents/${remote.id}`, 'PUT', { document: doc, expectedRevision: remote.revision }) : await api('/v1/documents', 'POST', doc);
-        setRemote({ id: result.id, revision: result.revision }); setRemoteId(result.id); notify(`${t('push')} · ${result.id}`);
+        patchTab(from, { remote: { id: result.id, revision: result.revision } }); setRemoteId(result.id); notify(`${t('push')} · ${result.id}`);
       }
       if (action === 'pull') {
         if (!/^[a-f0-9-]{36}$/.test(remoteId)) throw new Error('Select a valid document ID');
         const result: Remote = await api(`/v1/documents/${remoteId}`);
-        if (doc.operations.length && !window.confirm(t('replaceConfirm'))) return;
-        commit(documentSchema.parse(result.document)); setRemote({ id: result.id, revision: result.revision }); notify(t('opened'));
+        const next = await fixFills(documentSchema.parse(result.document), renderDocument);
+        while (live.current.busy) await new Promise(resolve => setTimeout(resolve, 50)); // a question may be open
+        const link = { id: result.id, revision: result.revision }, already = allTabs().find(tab => tab.remote?.id === result.id);
+        if (already) {
+          // The latest version of a drawing that is open already goes in its own tab.
+          if (already.id !== live.current.tabId) { void applyText(); showTab(allTabs(), already.id); }
+          if (already.doc.operations.length && !await ask('replaceConfirm', 'replace')) return;
+          commit(next); patchTab(already.id, { remote: link });
+        } else openTab(next, { remote: link }, true);
+        notify(t('opened'));
       }
     } catch (error) { fail(error); } finally { setApiBusy(false); }
   }
-  function chooseFile() { if (docsHost) void showDocsOpen(); else { input.current?.click(); setFileOpen(false); } }
-  const actionNew = () => { setNewWidth(doc.width); setNewHeight(doc.height); setModal('new'); setFileOpen(false); };
+  reopen.current = path => { void readFrom(path).then(file => openFile(file)).catch(fail); };
+  /** The desktop app has to know where a file is, to save it there again. */
+  async function chooseOnDisk(extensions: string[]) {
+    setFileOpen(false);
+    try { await pickFile(await chooseFiles('Paint Studio', extensions) ?? undefined); } catch (error) { fail(error); }
+  }
+  function chooseFile() { if (docsHost) void showDocsOpen(); else if (isDesktop()) void chooseOnDisk(imageFileAccept.split(',').filter(kind => kind.startsWith('.')).map(kind => kind.slice(1).trim())); else { input.current?.click(); setFileOpen(false); } }
+  const actionNew = () => {
+    const names = new Set(allTabs().map(tab => tab.doc.name)); let name = 'Untitled';
+    for (let i = 2; names.has(name); i++) name = `Untitled ${i}`;
+    setNewName(name); setNewWidth(doc.width); setNewHeight(doc.height); setModal('new'); setFileOpen(false);
+  };
+  /** Another tab in front. Not while something is being processed: the screen is about that drawing. */
+  function selectTab(id: string) {
+    if (id === live.current.tabId) return;
+    if (live.current.busy) { notify(t('processing')); return; }
+    void applyText(); // the text being typed stays in its own drawing
+    showTab(allTabs(), id);
+  }
+  async function closeTab(id: string, event: { detail: number }) {
+    if (event.detail > 1) return; // the second half of a double click: the next tab has moved under the pointer
+    if (live.current.busy) { notify(t('processing')); return; }
+    const typing = id === live.current.tabId && live.current.textBox !== null && live.current.text.trim() !== '';
+    if (typing || fills.current.jobs.some(job => job.id === id) || isUnsaved(allTabs().find(item => item.id === id)!)) {
+      if (id !== live.current.tabId) { void applyText(); showTab(allTabs(), id); } // show what the question is about
+      if (!await ask('closeConfirm', 'closeWithoutSaving')) return;
+    }
+    for (const job of fills.current.jobs) if (job.id === id) job.cancelled = true;
+    const list = allTabs(), index = list.findIndex(item => item.id === id), rest = list.filter(item => item.id !== id);
+    if (!rest.length) rest.push(newTab(`tab-${crypto.randomUUID()}`, newDocument()));
+    const { waiting, stored, closed } = draft.current; waiting.delete(id); stored.delete(id); closed.add(id);
+    const gone = list[index];
+    if (live.current.tabId === id) showTab(rest, rest[Math.min(index, rest.length - 1)].id);
+    else { live.current = { ...live.current, tabs: rest }; setTabs(rest); } // nothing changes for the drawing in front
+    // A browser does not tell whether a download arrived, and anyone can close the wrong one.
+    if (gone.doc.operations.length) notify(`${t('tabClosed')} ${gone.docsFile?.file.name ?? titleOf(gone)}`, { label: t('reopen'), run: () => reopenTab(gone, index) });
+    // The button that had the focus is gone.
+    setTimeout(() => { if (document.activeElement === document.body) frontTab.current?.querySelector<HTMLElement>('.tab-select')?.focus({ preventScroll: true }); });
+  }
+  function reopenTab(tab: Tab, index: number) {
+    const list = allTabs();
+    if (live.current.busy || list.length >= maxTabs) { notify(t(live.current.busy ? 'processing' : 'tooManyTabs')); return; }
+    void applyText(); draft.current.closed.delete(tab.id);
+    showTab([...allTabs().slice(0, index), tab, ...allTabs().slice(index)], tab.id);
+  }
   const safeZoom = (value: number) => setZoom(Math.max(10, Math.min(400, value)));
   // Forms run their action from the button or Enter: the workplace frame blocks form submission (Dialog.tsx).
-  const newForm = formActions(() => { try { if (doc.operations.length && !window.confirm(t('replaceConfirm'))) return; commit({ ...newDocument(newWidth, newHeight, newName), background: newBackground }); setRemote(null); setModal(''); } catch (error) { fail(error); } });
+  const newForm = formActions(() => { if (live.current.busy) { notify(t('processing')); return; } try { const next = { ...newDocument(newWidth, newHeight, newName), background: newBackground }; openTab(next); setModal(''); } catch (error) { fail(error); } });
   const resizeForm = formActions(() => void transform('resize'));
   const saveAsForm = formActions(() => void submitSaveAs());
   const status: Label = docsHost ? (docsFile ? (docsFile.readOnly ? 'docsReadOnly' : docsDirty ? 'docsUnsaved' : 'docsUpToDate') : 'docsNoFile') : isPlatformBuild ? 'ready' : draftStatus;
+  const shownTabs = tabs.map(tab => tab.id === tabId ? { ...tab, doc, savedDoc, docsFile, opened } : tab);
   const selectedOperation=typeof selection==='number'?(transient??doc).operations[selection]:undefined;
   const selectedBounds=tool==='select'?(selection==='all'?allBounds(transient??doc):selectedOperation?boundsFor(selectedOperation):null):null;
+  const selectionHandles=selectedBounds&&doc.operations.length?handlesOf(selection==='all'?null:selectedOperation??null,selectedBounds,100/zoom):[];
   return <div className={`studio ${focus?'focus-mode':''}`} aria-busy={busy}>
-    <TitleBar name={doc.name} save={() => void save()} undo={undo} redo={redo} settings={() => setModal('settings')} canUndo={past.length > 0} canRedo={future.length > 0}/>
+    <TitleBar name={doc.name} save={() => void save()} undo={undo} redo={redo} settings={() => setModal('settings')} canUndo={past.length > 0 || filling > 0} canRedo={future.length > 0} words={{ save: t('docsSave'), undo: t('undo'), redo: t('redo'), settings: t('settings') }}/>
     <input ref={input} type="file" accept={imageFileAccept} hidden onChange={e => void pickFile(e.target.files?.[0])}/>
     <input ref={projectInput} type="file" accept=".ifcx,.ifcxb" hidden onChange={e => void pickFile(e.target.files?.[0])}/>
     <nav className="ribbon-tabs" aria-label="Ribbon">
-      <RibbonTab label={t('file')} isFileTab onClick={() => setFileOpen(!fileOpen)}/>
+      <RibbonTab label={t('file')} isFileTab expanded={fileOpen} onClick={() => setFileOpen(!fileOpen)}/>
       {(['home', 'image', 'view', 'automation'] as const).filter(id => id !== 'automation' || !isPlatformBuild).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => { setTab(id); setFileOpen(false); }}/>) }
       <span className="ribbon-hint">{t('about')}</span>
     </nav>
@@ -585,7 +1055,7 @@ export default function App() {
         <RibbonGroup label={t('project')}>
           <Action icon={FolderOpen} label={t('open')} onClick={chooseFile}/>
           <RibbonMenu icon={Download} label={language==='nl'?'Exporteren':'Export'}>
-            <button onClick={()=>void exportPng()}>PNG</button><button onClick={()=>void exportOther('jpeg')}>JPEG</button><button onClick={()=>void exportOther('webp')}>WebP</button><button onClick={()=>void exportOther('svg')}>SVG</button><hr/><button onClick={()=>void exportOther('ifcx')}>IFCX (raster)</button><button onClick={()=>void exportOther('ifcxb')}>IFCXB (raster)</button>
+            <button onClick={()=>void exportPng()}>PNG</button><button onClick={()=>void exportAs('jpeg')}>JPEG</button><button onClick={()=>void exportAs('webp')}>WebP</button><button onClick={()=>void exportAs('svg')}>SVG</button><hr/><button onClick={()=>void exportAs('ifcx')}>IFCX</button><button onClick={()=>void exportAs('ifcxb')}>IFCXB</button>
             <hr/><button onClick={()=>void save()}><Save size={15}/>{t('save')}</button><button onClick={actionNew}><FilePlus2 size={15}/>{t('new')}</button>
           </RibbonMenu>
         </RibbonGroup>
@@ -593,36 +1063,46 @@ export default function App() {
           <label className="vector-toggle" title={t('vectorHint')}><input type="checkbox" checked={doc.retainVectors} onChange={e=>void setVectorMode(e.target.checked)}/>{t('retainVectors')}</label>
         </div></RibbonGroup>
         <RibbonGroup label={t('properties')}><div className="brush-settings">
-          <label>{t('size')}<input aria-label={t('size')} type="number" min="1" max="200" disabled={['fill','picker','crop'].includes(tool)} value={size} onChange={e=>setSize(Math.max(1,Math.min(200,Number(e.target.value)||1)))}/><span>px</span></label>
+          <SizeField label={t('size')} smaller={t('smaller')} larger={t('larger')} value={size} disabled={['fill','picker','crop'].includes(tool)} onChange={setSize}/>
           <label htmlFor="opacity">{t('opacity')}<input id="opacity" type="range" min="1" max="100" value={opacity} disabled={['fill','picker','crop'].includes(tool)} onChange={e=>setOpacity(+e.target.value)}/><span>{opacity}%</span></label>
           {(tool==='rectangle'||tool==='ellipse')&&<label className="shape-filled"><input type="checkbox" checked={filled} onChange={e=>setFilled(e.target.checked)}/>{t('filled')}</label>}
           {tool==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>setTextFont(e.target.value as typeof textFont)}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>setTextBold(e.target.checked)}/>{language==='nl'?'Vet':'Bold'}</label></div>}
-          {tool==='select'&&typeof selection==='number'&&<RibbonMenu icon={MousePointer2} label="Object">          {selectedOperation?.type==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>setTextFont(e.target.value as typeof textFont)}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>setTextBold(e.target.checked)}/>{language==='nl'?'Vet':'Bold'}</label></div>}{selectedOperation&&'filled' in selectedOperation&&<label><input type="checkbox" checked={filled} onChange={e=>setFilled(e.target.checked)}/>{t('filled')}</label>}          {tool==='select'&&selection!==null&&selectedOperation&&<div className="object-actions"><button className="ribbon-small-button" disabled={!('color' in selectedOperation)} onClick={()=>{if(!('color' in selectedOperation))return;const op={...selectedOperation,color,...('size' in selectedOperation?{size,opacity:opacity/100}:{}),...(selectedOperation.type==='text'?{fontFamily:textFont,bold:textBold}:{}),...('filled' in selectedOperation?{filled}: {})};commit({...doc,operations:doc.operations.map((item,i)=>i===selection?op:item)});}}>{t('objectApply')}</button><button className="ribbon-small-button" onClick={()=>{commit({...doc,operations:doc.operations.filter((_,i)=>i!==selection)});setSelection(null);}}><Trash2 size={13}/>{t('deleteObject')}</button></div>}</RibbonMenu>}
+          {tool==='select'&&typeof selection==='number'&&<RibbonMenu icon={MousePointer2} label="Object">          {selectedOperation?.type==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>setTextFont(e.target.value as typeof textFont)}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>setTextBold(e.target.checked)}/>{language==='nl'?'Vet':'Bold'}</label></div>}{selectedOperation&&'filled' in selectedOperation&&<label><input type="checkbox" checked={filled} onChange={e=>setFilled(e.target.checked)}/>{t('filled')}</label>}          {tool==='select'&&selection!==null&&selectedOperation&&<div className="object-actions"><button className="ribbon-small-button" disabled={!('color' in selectedOperation)} onClick={()=>{if(!('color' in selectedOperation))return;if(selectedOperation.type==='fill'){void recolorSelected();return;}const op={...selectedOperation,color,...('size' in selectedOperation?{size,opacity:opacity/100}:{}),...(selectedOperation.type==='text'?{fontFamily:textFont,bold:textBold}:{}),...('filled' in selectedOperation?{filled}: {})};if(JSON.stringify(op)===JSON.stringify(selectedOperation))return;/* as it was: nothing to undo */commit({...doc,operations:doc.operations.map((item,i)=>i===selection?op:item)});}}>{t('objectApply')}</button><button className="ribbon-small-button" onClick={() => void removeSelected()}><Trash2 size={13}/>{t('deleteObject')}</button></div>}</RibbonMenu>}
         </div></RibbonGroup>
         <RibbonGroup label={t('colors')}><div className="color-control"><label className="current-color" style={{ background: color }} title={t('color')}><input type="color" aria-label={t('color')} value={color} onChange={e => setColor(e.target.value)}/></label><div className="palette">{palette.map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => setColor(c)}/>)}</div></div></RibbonGroup>
         <RibbonGroup label={t('image')}><div className="image-commands">
           <button onClick={()=>{setTool('crop');notify(t('cropHint'));}}><Crop size={16}/>{t('crop')}</button>
           <button onClick={()=>{setNewWidth(doc.width);setNewHeight(doc.height);setModal('resize');}}><Scaling size={16}/>{t('resize')}</button>
           <RibbonMenu icon={RotateCw} label={language==='nl'?'Draaien / spiegelen':'Rotate / flip'}>
-            <button onClick={()=>void transform('rotate')}><RotateCw size={16}/>{t('rotate')}</button><button onClick={()=>void transform('rotateLeft')}><RotateCcw size={16}/>{t('rotateLeft')}</button><hr/>
+            <button onClick={()=>void transform('rotateLeft')}><RotateCcw size={16}/>{t('left90')}</button><button onClick={()=>void transform('rotate')}><RotateCw size={16}/>{t('right90')}</button><hr/>
             <button onClick={()=>void transform('flip')}><FlipHorizontal2 size={16}/>{t('flip')}</button><button onClick={()=>void transform('flipVertical')}><FlipVertical2 size={16}/>{t('flipVertical')}</button>
           </RibbonMenu>
         </div><div className="image-commands">
           <button onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}><SlidersHorizontal size={16}/>{t('adjustments')}</button>
           <RibbonMenu icon={Contrast} label={language==='nl'?'Filters':'Filters'}><button onClick={()=>void filterImage('grayscale')}>{t('grayscale')}</button><button onClick={()=>void filterImage('invert')}>{t('invert')}</button><button onClick={()=>void filterImage('sepia')}>{t('sepia')}</button></RibbonMenu>
-          <RibbonMenu icon={ImageIcon} label={t('canvas')}><label>{t('background')}<select aria-label={t('background')} value={doc.background} onChange={e=>commit({...doc,background:e.target.value})}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option></select></label><button disabled={!doc.operations.length} onClick={()=>{if(window.confirm(t('clearConfirm')))commit({...doc,operations:[]});}}><Trash2 size={15}/>{t('clear')}</button></RibbonMenu>
+          <RibbonMenu icon={ImageIcon} label={t('canvas')}><label>{t('background')}<select aria-label={t('background')} value={doc.background} onChange={e=>commit({...doc,background:e.target.value})}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option>{!['#ffffff','transparent'].includes(doc.background)&&<option value={doc.background}>{doc.background}</option>}</select></label><button disabled={!doc.operations.length} onClick={()=>void clearCanvas()}><Trash2 size={15}/>{t('clear')}</button></RibbonMenu>
         </div></RibbonGroup>
         <RibbonGroup label={t('view')}><div className="view-commands"><button onClick={fit}><Scan size={16}/>{t('fit')}</button>
           <RibbonMenu icon={Grid2X2} label={t('view')}><button onClick={()=>setGrid(!grid)} aria-pressed={grid}><Grid2X2 size={16}/>{t('grid')}{grid&&<Check size={14}/>}</button><button onClick={()=>setZoom(100)}>{t('actual')}</button><button onClick={()=>safeZoom(zoom-25)}><ZoomOut size={16}/>−</button><button onClick={()=>safeZoom(zoom+25)}><ZoomIn size={16}/>+</button><hr/><button onClick={()=>setInspectorOpen(!inspectorOpen)}><PanelRight size={16}/>{t('properties')}</button><button onClick={()=>setFocus(!focus)}><Maximize2 size={16}/>{t('fullscreen')}</button><button onClick={()=>setModal('settings')}>{t('settings')}</button></RibbonMenu>
           <button onClick={()=>setFocus(!focus)}><Maximize2 size={16}/>{t('fullscreen')}</button>
         </div></RibbonGroup>
       </>}
-      {tab === 'image' && <RibbonGroup label={t('image')}><Action icon={Crop} label={t('crop')} onClick={() => { setTool('crop'); notify(t('cropHint')); }} active={tool === 'crop'}/><Action icon={Scaling} label={t('resize')} onClick={() => { setNewWidth(doc.width); setNewHeight(doc.height); setModal('resize'); }}/><Action icon={RotateCw} label={t('rotate')} onClick={() => void transform('rotate')}/><Action icon={FlipHorizontal2} label={t('flip')} onClick={() => void transform('flip')}/><Action icon={FlipVertical2} label={t('flipVertical')} onClick={() => void transform('flipVertical')}/><Action icon={RotateCcw} label={t('rotateLeft')} onClick={() => void transform('rotateLeft')}/><Action icon={Contrast} label={t('grayscale')} onClick={()=>void filterImage('grayscale')}/><Action icon={Blend} label={t('invert')} onClick={()=>void filterImage('invert')}/><Action icon={SlidersHorizontal} label={t('adjustments')} onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}/></RibbonGroup>}
+      {tab === 'image' && <>
+        <RibbonGroup label={t('groupSize')}><Action icon={Crop} label={t('crop')} onClick={() => { setTool('crop'); notify(t('cropHint')); }} active={tool === 'crop'}/><Action icon={Scaling} label={t('resize')} onClick={() => { setNewWidth(doc.width); setNewHeight(doc.height); setModal('resize'); }}/></RibbonGroup>
+        <RibbonGroup label={t('groupPosition')}><div className="rotate-control" role="group" aria-label={t('rotate')}><button onClick={() => void transform('rotateLeft')} title={t('left90')} aria-label={t('left90')}><RotateCcw/></button><button onClick={() => void transform('rotate')} title={t('right90')} aria-label={t('right90')}><RotateCw/></button><span>{t('rotate')}</span></div><Action icon={FlipHorizontal2} label={t('flip')} onClick={() => void transform('flip')}/><Action icon={FlipVertical2} label={t('flipVertical')} onClick={() => void transform('flipVertical')}/></RibbonGroup>
+        <RibbonGroup label={t('color')}><Action icon={Contrast} label={t('grayscale')} onClick={()=>void filterImage('grayscale')}/><Action icon={Blend} label={t('invert')} onClick={()=>void filterImage('invert')}/><Action icon={SlidersHorizontal} label={t('adjustments')} onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}/></RibbonGroup>
+      </>}
       {tab === 'view' && <><RibbonGroup label={t('zoom')}><Action icon={ZoomOut} label="−" onClick={() => safeZoom(zoom - 25)}/><Action icon={ZoomIn} label="+" onClick={() => safeZoom(zoom + 25)}/><Action icon={Scan} label={t('fit')} onClick={fit}/><Action icon={ImageIcon} label={t('actual')} onClick={() => setZoom(100)}/></RibbonGroup><RibbonGroup label={t('canvas')}><Action icon={Grid2X2} label={t('grid')} onClick={() => setGrid(!grid)} active={grid}/></RibbonGroup></>}
       {tab === 'automation' && !isPlatformBuild && <><RibbonGroup label="API · MCP"><Action icon={Plug} label={t('connect')} onClick={() => setModal('api')}/><Action icon={Upload} label={t('push')} onClick={() => token ? void apiAction('push') : setModal('api')} disabled={apiBusy}/><Action icon={ArrowDownToLine} label={t('pull')} onClick={() => setModal('api')}/></RibbonGroup><p className="automation-hint">REST API · 127.0.0.1:47831<br/>MCP · stdio · <code>pnpm mcp</code></p></>}
     </section>
-    {fileOpen && <div className="backstage"><header><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions"><Action icon={FilePlus2} label={t('new')} onClick={actionNew}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={chooseFile}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void save(); setFileOpen(false); }}/>{docsHost && <Action icon={Save} label={t('saveAs')} onClick={openSaveAs}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportOther('svg')}/><Action icon={Download} label="IFCX (raster)" onClick={()=>void exportOther('ifcx')}/><Action icon={Download} label="IFCXB (raster)" onClick={()=>void exportOther('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportOther('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportOther('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></div>}
-    <div className="document-bar"><div className="document-tab"><ImageIcon size={14}/><span>{docsHost ? docsFile?.file.name ?? doc.name : `${doc.name}.ifcx`}</span><span className="tab-dot" title={t(status)}/></div><button onClick={actionNew} title={t('new')} aria-label={t('new')}>+</button><span className="workspace-label">{docsHost ? t('docs') : t('local')}</span></div>
+    <Drawer label={t('file')} open={fileOpen} close={() => setFileOpen(false)}><header><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions" onClick={event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); }}><Action icon={FilePlus2} label={t('new')} onClick={actionNew}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={chooseFile}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void save(); setFileOpen(false); }}/>{(docsHost || isDesktop()) && <Action icon={Save} label={t('saveAs')} onClick={() => { if (docsHost) openSaveAs(); else { setFileOpen(false); void save(true); } }}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportAs('svg')}/><Action icon={Download} label="IFCX" onClick={()=>void exportAs('ifcx')}/><Action icon={Download} label="IFCXB" onClick={()=>void exportAs('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportAs('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportAs('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></Drawer>
+    <div className="document-bar"><div className="document-tabs" onWheel={event => { event.currentTarget.scrollLeft += event.deltaY; }} role="group" aria-label={t('openTabs')}>{shownTabs.map(tab => {
+      const front = tab.id === tabId, name = docsHost ? tab.docsFile?.file.name ?? tab.doc.name : titleOf(tab);
+      return <div key={tab.id} ref={front ? frontTab : undefined} className={`document-tab ${front ? 'active' : ''}`} onMouseDown={event => { if (event.button === 1) event.preventDefault(); /* else the browser starts scrolling and there is no click */ }} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); void closeTab(tab.id, event); } }}>
+        <button className="tab-select" aria-current={front ? 'true' : undefined} title={name} onClick={() => selectTab(tab.id)}><ImageIcon size={14}/><span>{name}</span>{isUnsaved(tab) && <span className="tab-dot" role="img" aria-label={t('docsUnsaved')} title={t('docsUnsaved')}/>}</button>
+        <button className="tab-close" title={t('closeTab')} aria-label={`${t('closeTab')}: ${name}`} onClick={event => void closeTab(tab.id, event)}><X size={13}/></button>
+      </div>;
+    })}</div><button onClick={actionNew} title={t('new')} aria-label={t('new')}>+</button><span className="workspace-label">{docsHost ? t('docs') : t('local')}</span></div>
     <div className="work-area">
 
       <main ref={workspace} className="canvas-workspace">
@@ -630,29 +1110,30 @@ export default function App() {
         <div className="canvas-scroll"><div className="canvas-margin"><div className="artboard" style={{ width: doc.width * zoom / 100, height: doc.height * zoom / 100 } as CSSProperties}>
           <canvas ref={canvas} className="drawing" aria-label={t('canvas')} width={pixelWidth} height={pixelHeight}/>
           {grid && <div className="grid-overlay" style={{ backgroundSize: `${20 * zoom / 100}px ${20 * zoom / 100}px` }}/>}
-          <canvas ref={preview} className={`drawing input-canvas tool-${tool}`} width={pixelWidth} height={pixelHeight} aria-label="Drawing surface" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={() => { gesture.current = null; objectDrag.current=null;setTransient(null);previewGesture(); }}/>
-          {selectedBounds&&<div className="selection-outline" style={{left:selectedBounds.x*zoom/100,top:selectedBounds.y*zoom/100,width:selectedBounds.width*zoom/100,height:selectedBounds.height*zoom/100}}><i/><i/><i/><i/></div>}
-          {textBox&&<div className="inline-text-editor" style={{left:Math.min(textBox.at.x*zoom/100,Math.max(0,doc.width*zoom/100-250)),top:textBox.at.y*zoom/100}}><textarea autoFocus aria-label={t('textInput')} placeholder={t('textInput')} maxLength={2000} rows={3} value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();applyText();}}} style={{fontFamily:textFont,fontWeight:textBold?'bold':'normal',fontSize:Math.max(14,size*zoom/100),color}}/><div><button onClick={applyText}><CheckCheck size={14}/>{t('textDone')}</button><button onClick={()=>setTextBox(null)}>{t('cancel')}</button></div></div>}
+          <canvas ref={preview} className={`drawing input-canvas tool-${tool}`} width={pixelWidth} height={pixelHeight} aria-label="Drawing surface" onMouseDown={event=>{if(tool==='text')event.preventDefault();/* the text field that just opened keeps the focus */}} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={() => { gesture.current = null; objectDrag.current=null;setTransient(null);previewGesture(); }}/>
+          {selectedBounds&&<div className="selection-outline" style={{left:selectedBounds.x*zoom/100,top:selectedBounds.y*zoom/100,width:selectedBounds.width*zoom/100,height:selectedBounds.height*zoom/100}}>{selectionHandles.map(({ handle, at }) => <i key={typeof handle === 'string' ? handle : `${handle.x},${handle.y}`} style={{ left: (at.x - selectedBounds.x) * zoom / 100, top: (at.y - selectedBounds.y) * zoom / 100 }}/>)}</div>}
+          {textBox&&<div className="inline-text-editor" style={{left:Math.min(textBox.at.x*zoom/100,Math.max(0,doc.width*zoom/100-250)),top:textBox.at.y*zoom/100}}><textarea autoFocus aria-label={t('textInput')} placeholder={t('textInput')} maxLength={2000} rows={3} value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void applyText();}}} style={{fontFamily:textFont,fontWeight:textBold?'bold':'normal',fontSize:Math.max(14,size*zoom/100),color,background:isPale(color)?'#3a3a42':'#ffffff',caretColor:'currentColor'}}/><div><button onClick={() => void applyText()}><CheckCheck size={14}/>{t('textDone')}</button><button onClick={()=>setTextBox(null)}>{t('cancel')}</button></div></div>}
           <span className="canvas-corner"/>
         </div><div className="canvas-caption">{doc.width} × {doc.height} <span>PX</span></div></div></div>
         <div className="workspace-tip">{tool === 'text' ? t('textHint') : tool === 'crop' ? t('cropHint') : t('help')}</div>
       </main>
       {inspectorOpen&&<aside className="inspector"><div className="panel-heading">{t('properties')}<span>01</span></div>
         <section className="inspector-section"><h3>{t('canvas')}</h3><div className="dimension-pair"><div><small>{t('width')}</small><strong>{doc.width} <em>px</em></strong></div><span>×</span><div><small>{t('height')}</small><strong>{doc.height} <em>px</em></strong></div></div></section>
-        <div className="panel-heading history-heading"><span><Clock3 size={14}/>{t('history')}</span><b>{doc.operations.length}</b></div><div className="history-list">{!doc.operations.length ? <div className="empty-history"><Paintbrush size={26}/><strong>{t('noHistory')}</strong><p>{t('historyHint')}</p></div> : [...doc.operations].reverse().slice(0, 40).map((op, i) => <div className={`history-item ${i === 0 ? 'latest' : ''}`} key={`${doc.operations.length - i}-${op.type}`}><span className="history-number">{String(doc.operations.length - i).padStart(2, '0')}</span><span>{op.type === 'image' ? t('image') : t(op.type)}</span>{i === 0 && <Check size={13}/>}</div>)}</div>
+        <div className="panel-heading history-heading"><span><Clock3 size={14}/>{t('history')}</span><b>{doc.operations.length}</b></div><div className="history-list">{!doc.operations.length ? <div className="empty-history"><Paintbrush size={26}/><strong>{t('noHistory')}</strong><p>{t('historyHint')}</p></div> : [...doc.operations].reverse().slice(0, 200).map((op, i) => <button type="button" className={`history-item ${i === 0 ? 'latest' : ''} ${selection === doc.operations.length - 1 - i && tool === 'select' ? 'picked' : ''}`} key={`${doc.operations.length - i}-${op.type}`} title={t('selectObject')} onClick={() => selectFromList(doc.operations.length - 1 - i)}><span className="history-number">{String(doc.operations.length - i).padStart(2, '0')}</span><span>{op.type === 'image' ? t('image') : t(op.type)}</span>{i === 0 && <Check size={13}/>}</button>)}</div>
         <footer className="inspector-footer"><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><span>Own your tools.<small>OpenAEC Foundation</small></span></footer>
       </aside>}
     </div>
     <footer className="statusbar"><span className="status-dot"/><span title={t(status)}>{t(status)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={fit} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => safeZoom(zoom - 10)} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => setZoom(+e.target.value)}/><button onClick={() => safeZoom(zoom + 10)} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => setZoom(100)}>{zoom}%</button></footer>
-    {busy&&<div className="processing-indicator" role="status"><span/>{t('processing')}</div>}
-    {toast && <div role="status" className="toast">{toast}<button onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
+    {(busy||filling>0)&&<div className="processing-indicator" role="status"><span/>{t('processing')}</div>}
+    {toast && <div role="status" className="toast">{toast}{toastAction && <button className="toast-action" onClick={() => { setToast(''); toastAction.run(); }}>{toastAction.label}</button>}<button onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
+    <Dialog title={t('confirm')} open={question !== null} close={() => answer(false)} describedBy="question-text">{question && <><p id="question-text">{question.message}</p><div className="question-actions"><button data-first className="ribbon-small-button" onClick={() => answer(false)}>{t('cancel')}</button><button className="primary" onClick={() => answer(true)}>{t(question.action)}</button></div></>}</Dialog>
     <Dialog title={t('new')} open={modal === 'new'} close={() => setModal('')}><form {...newForm.form}><label>{t('name')}<input required maxLength={120} value={newName} onChange={e => setNewName(e.target.value)}/></label><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><div className="presets">{[[1200, 800], [1920, 1080], [1024, 1024], [800, 600]].map(([w, h]) => <button type="button" key={w} onClick={() => { setNewWidth(w); setNewHeight(h); }}>{w} × {h}</button>)}</div><label>{t('background')}<select value={newBackground} onChange={e => setNewBackground(e.target.value)}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option></select></label><button className="primary" {...newForm.submit}>{t('create')}</button></form></Dialog>
     <Dialog title={t('resize')} open={modal === 'resize'} close={() => setModal('')}><form {...resizeForm.form}><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><button className="primary" {...resizeForm.submit}>{t('apply')}</button></form></Dialog>
-    <Dialog title={t('adjustments')} open={modal==='adjust'} close={()=>setModal('')}><p>{t('vectorHint')}</p>{(['brightness','contrast','saturation'] as const).map(key=><label key={key}>{t(key==='contrast'?'contrastValue':key)} <span>{corrections[key]}</span><input type="range" min={key==='saturation'?0:-100} max={key==='saturation'?200:100} value={corrections[key]} onChange={e=>setCorrections(value=>({...value,[key]:+e.target.value}))}/></label>)}<button className="primary" onClick={()=>void filterImage('adjust')}>{t('apply')}</button></Dialog>
+    <Dialog title={t('adjustments')} open={modal==='adjust'} close={()=>setModal('')}>{(['brightness','contrast','saturation'] as const).map(key=><label key={key}>{t(key==='contrast'?'contrastValue':key)} <span>{corrections[key]}</span><input type="range" min={key==='saturation'?0:-100} max={key==='saturation'?200:100} value={corrections[key]} onChange={e=>setCorrections(value=>({...value,[key]:+e.target.value}))}/></label>)}<button className="primary" onClick={()=>void filterImage('adjust')}>{t('apply')}</button></Dialog>
     <Dialog title={t('formats')} open={modal==='formats'} close={()=>setModal('')}><p>PNG · JPEG · GIF · WebP · BMP · TIFF · HEIC / HEIF · AVIF · PSD · SVG · ICO · TGA · JPEG XL · JPEG 2000 · EXR · RAW</p><p>{language==='nl'?'Bij animaties en bestanden met meerdere pagina’s wordt het eerste beeld geopend. Grote afbeeldingen worden passend gemaakt.':'Animations and multipage files open as a single first frame. Large images are scaled to fit.'}</p><div className="format-list">{formats.map(item=><span key={item.format} title={item.description}>{item.format}</span>)}</div></Dialog>
-    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><p>{t('help')}</p><p>Ctrl+S · Ctrl+O · Ctrl+Z · Ctrl+Shift+Z<br/>Shift: 45° / 1:1 · [ / ]: {t('size')}</p><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('schemaVersion')} {schemaVersion}</p><p>{t('about')}</p>{isPlatformBuild ? <span>OpenAEC-Blueprint · CC BY-SA 4.0</span> : <a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a>}</div></Dialog>
+    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><dl className="shortcut-list">{helpTexts[language].shortcuts.map(([keys, what]) => <div key={keys}><dt>{keys}</dt><dd>{what}</dd></div>)}</dl><h3>{t('goodToKnow')}</h3><ul className="help-notes">{[...(isPlatformBuild ? [] : [helpTexts[language].drafts]), ...helpTexts[language].notes].map(note => <li key={note}>{note}</li>)}</ul><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('schemaVersion')} {schemaVersion}</p><p>{t('about')}</p>{isPlatformBuild ? <span>OpenAEC-Blueprint · CC BY-SA 4.0</span> : <a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a>}</div></Dialog>
     <Dialog title={t('docsOpen')} open={modal === 'docsOpen'} close={() => setModal('')}>{docsList === null ? <p>{t('docsLoading')}</p> : docsList.length === 0 ? <p>{t('docsEmpty')}</p> : <div className="docs-list">{docsList.map(item => <button key={item.id} className="wide-button" onClick={() => { if (docsHost) void pickDocsFile(docsHost, item.id); }}><span>{item.name}</span><small>{item.modified}</small></button>)}</div>}</Dialog>
-    <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.width} × {chosen.height} px</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
+    <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.empty ? t('nothingYet') : `${chosen.width} × ${chosen.height} px`}</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
     <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>
     {!isPlatformBuild && <Dialog title="API · MCP" open={modal === 'api'} close={() => setModal('')}><p>{t('apiHint')}</p><code>{apiBase}</code><label>{t('token')}<input type="password" autoComplete="off" value={token} onChange={e => { setToken(e.target.value); setRemote(null); }}/></label><div className="form-row"><button className="wide-button" disabled={apiBusy || !token} onClick={() => void apiAction('list')}>{t('connect')}</button><button className="primary" disabled={apiBusy || !token} onClick={() => void apiAction('push')}>{t('push')}</button></div><label>{t('documentId')}<input value={remoteId} onChange={e => setRemoteId(e.target.value)}/></label>{remoteList.length > 0 && <select aria-label={t('project')} onChange={e => setRemoteId(e.target.value)} value={remoteId}><option value="">—</option>{remoteList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>}<button className="wide-button" disabled={apiBusy || !token || !remoteId} onClick={() => void apiAction('pull')}>{t('pull')}</button>{remote && <small>{remote.id} · revision {remote.revision}</small>}</Dialog>}
   </div>;
