@@ -93,7 +93,7 @@ test.describe('desktop app', () => {
     const other = readFileSync(path, 'utf8').replace(/\]\s*\}\s*$/, ', {"path":"van-een-ander","attributes":{"acme::note":"nieuw"}}]}'); writeFileSync(path, other);
     await line(page, 200); await press(page); await expect(toast(page)).toContainText('Iemand anders wijzigde dit bestand ook');
     kept(readFileSync(path, 'utf8')); expect(readFileSync(path, 'utf8')).toContain('van-een-ander');
-    await toast(page).getByRole('button', { name: 'Tonen' }).click(); await expect(items(page)).toHaveCount(2); await expect(tabs(page)).toHaveCount(1);
+    await toast(page).getByRole('button', { name: 'Tonen' }).click(); await expect(toast(page)).toContainText('Project geopend'); await expect(items(page)).toHaveCount(2); await expect(tabs(page)).toHaveCount(1);
     // After a restart the app may not write there by itself: the user points at it once more.
     allowed.clear(); await line(page, 260); await saved(page); await page.waitForTimeout(400); dialogs.save = path; await page.reload(); await expect(items(page)).toHaveCount(3); await expect(tabs(page).first()).toContainText('huis.ifcx');
     await press(page); await expect(toast(page)).toContainText('IFCX opgeslagen'); expect(dialogs.asked.map(name => basename(name))).toEqual(['huis.ifcx']); kept(readFileSync(path, 'utf8')); expect(readFileSync(path, 'utf8')).toContain('van-een-ander');
