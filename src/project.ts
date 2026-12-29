@@ -70,13 +70,15 @@ export async function saveProject(doc: PaintDocument, opened: Opened | null, pat
     if (!own || !still || !(error as Refused)?.clash) throw error;
     result = await save(still.text); kept = still.was;
   }
-  if (result.merged) await freshImage(path, render, disk).catch(() => { /* the drawing itself is saved */ });
+  if (result.merged && ours !== base) await freshImage(path, kept, render, disk).catch(() => { /* the drawing itself is saved */ });
   return { opened: { path, text: result.opened.text, name: kept.doc.name, was: kept }, merged: result.merged };
 }
 /** The image of a file in which the drawings of two people came together. */
-async function freshImage(path: string, render: Render, disk: Disk) {
+async function freshImage(path: string, mine: Was, render: Render, disk: Disk) {
   const text = await disk.read(path), { opened } = await openProject(text, render), { doc, uri, places } = opened.was!;
-  if (uri === undefined) return;
+  // Someone else changed another part of the file: the image that was just written is the right one.
+  const seen = (doc: PaintDocument) => JSON.stringify([doc.width, doc.height, doc.background, doc.operations]);
+  if (uri === undefined || (uri === mine.uri && seen(doc) === seen(mine.doc))) return;
   const now = (await render(doc)).toDataURL('image/png');
   if (now !== uri) await disk.save({ path, opened: { path, text, base: JSON.stringify(drawingIfcx(doc, uri, places)) }, ours: JSON.stringify(drawingIfcx(doc, now, places)), overwrite: false });
 }

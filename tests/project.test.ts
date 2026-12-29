@@ -18,6 +18,8 @@ async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
   return canvas as unknown as RenderedCanvas;
 }
+/** The same drawing on a computer with other fonts. */
+async function elsewhere(doc: PaintDocument) { const canvas = await render(doc), ctx = (canvas as unknown as ReturnType<typeof createCanvas>).getContext('2d'); ctx.fillStyle = '#123456'; ctx.fillRect(0, 0, 1, 1); return canvas; }
 const { merge } = loadMerge(async () => readFileSync('src/openaec-kit/openaec-file.wasm'));
 const shared = readFileSync('openaec/check/shared.ifcx', 'utf8'), everything = readFileSync('openaec/everything.ifcx', 'utf8');
 const style = { color: '#dc2626', size: 4, opacity: 1 };
@@ -127,6 +129,8 @@ test('what someone else saved in the meantime stays', { skip: skip(cargo && pyth
   const open = async (path: string) => { const { doc, opened } = await openProject(await disk.read(path), render); return { doc, opened: { ...opened, path } as Opened }; };
   const now = (path: string) => readFileSync(path, 'utf8');
   await t.test('other software changed its own part', async () => {
+    // Text looks a little different on every computer: that alone is no reason to touch the image in the file.
+    const render = elsewhere;
     for (const text of [shared, everything]) {
       const path = keep(text), { doc, opened } = await open(path);
       const meanwhile = text.replace(/\]\s*\}\s*$/, ', {"path":"of-another","attributes":{"acme::note":"new","acme::big":9007199254740993123}}]}'); assert.notEqual(meanwhile, text); writeFileSync(path, meanwhile);
