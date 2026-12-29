@@ -24,10 +24,12 @@ The Forge dark theme with all objects selected using Ctrl+A.
 - Brush size, opacity, filled/outlined shapes and a color palette.
 - Crop, resize, rotate left/right and flip horizontally/vertically. The Home ribbon brings drawing tools, text/object properties, image operations, view controls and canvas settings together. Focus mode enlarges the drawing workspace.
 - Optional **Keep vector objects**: select, move, resize and restyle drawn shapes/text. Geometry transforms preserve these objects. Export editable SVG.
-- Brightness, contrast, saturation, grayscale, invert and sepia. Raster corrections flatten the image; undo restores the original objects.
-- Open PNG, JPEG, WebP, GIF, BMP, TIFF, HEIC/HEIF, AVIF, PSD, SVG, ICO, TGA, JPEG 2000, JPEG XL and supported camera RAW variants, plus IFCX/IFCXB raster documents.
+- Brightness, contrast, saturation, grayscale, invert and sepia. Shapes and text stay editable.
+- Open PNG, JPEG, WebP, GIF, BMP, TIFF, HEIC/HEIF, AVIF, PSD, SVG, ICO, TGA, JPEG 2000, JPEG XL and supported camera RAW variants, plus IFCX/IFCXB drawings.
 - Native browser decoders handle common images; a bundled ImageMagick WebAssembly worker handles additional formats locally. See [format support and limits](docs/IMAGE-FORMATS.md).
-- Export PNG, JPEG, WebP or SVG; save the raster image embedded in IFCX or IFCXB.
+- Export PNG, JPEG, WebP or SVG; save the editable drawing with its image in IFCX or IFCXB.
+- Save in an IFCX file of other software or a colleague: what they put in it stays, also when they save while you draw ([docs/IFCX.md](docs/IFCX.md)).
+- Several drawings in one window, each in its own tab with its own undo steps, file and draft. New and Open use a new tab; closing one asks first when it has changes that are not in a file.
 - Undo/redo (40 recent document states), Ctrl+wheel zoom, middle-button drag to pan, pixel grid and local draft recovery using IndexedDB.
 - Ctrl+A selects all objects together for moving, resizing or deleting; text fields retain normal text selection.
 - Dutch and English; the OpenAEC-Blueprint themes light, dark, Blueprint, high contrast dark and high contrast light. Fonts are bundled for offline use.

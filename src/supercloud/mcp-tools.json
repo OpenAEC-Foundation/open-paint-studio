@@ -332,7 +332,7 @@
   },
   {
     "name": "paint_filter",
-    "description": "Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Voegt de lagen samen tot één afbeelding.",
+    "description": "Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Vormen en tekst blijven losse lagen.",
     "inputSchema": {
       "type": "object",
       "properties": {

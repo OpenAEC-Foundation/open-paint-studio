@@ -111,7 +111,7 @@ test('crop, scale, rotate, filter and a new canvas', async () => {
   await app.run('paint_filter', { soort: 'grijswaarden' });
   const [r, g, b] = await pixel(state.doc, 12, 4);
   assert.ok(r === g && g === b);
-  assert.deepEqual(state.doc.operations.map(op => op.type), ['image']);
+  assert.deepEqual(state.doc.operations.map(op => op.type), ['rectangle']); // still a shape
   await app.run('paint_filter', { soort: 'aanpassen', helderheid: 100 });
   assert.deepEqual(await pixel(state.doc, 12, 4), [255, 255, 255, 255]);
   await app.run('paint_nieuw', { breedte: 20, hoogte: 10, naam: 'Leeg', achtergrond: 'transparent' });

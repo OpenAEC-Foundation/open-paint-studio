@@ -15,3 +15,5 @@ playwright-report/
 artifacts/
 native-signing.json
 dist-platform/
+tests/saver/target/
+openaec/crates/*/target/

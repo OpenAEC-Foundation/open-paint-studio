@@ -8,8 +8,8 @@
  */
 import { z } from 'zod';
 import { colorSchema, documentSchema, newDocument, operationSchema, type Operation, type PaintDocument } from '../shared/document';
-import { operationBounds, transformedOperation } from '../shared/geometry';
-import { filterDocument, flatten, transformDocument, type Render, type TransformAction } from './documentCommands';
+import { operationBounds, transformedOperation, withFills } from '../shared/geometry';
+import { filterDocument, flatten, recolorFill, transformDocument, type Render, type TransformAction } from './documentCommands';
 
 export interface PaintHost {
   document(): PaintDocument;
@@ -98,7 +98,7 @@ const descriptions: Record<ToolName, string> = {
   paint_bijsnijden: 'Snijd de afbeelding bij tot het gebied x, y, breedte, hoogte in px.',
   paint_schalen: 'Schaal de hele afbeelding naar breedte × hoogte px (maximaal 4096, samen maximaal 8 megapixel).',
   paint_draaien: 'Draai de afbeelding een kwartslag naar rechts of links, of spiegel hem horizontaal of verticaal.',
-  paint_filter: 'Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Voegt de lagen samen tot één afbeelding.',
+  paint_filter: 'Pas een filter toe op de hele afbeelding: grijswaarden, negatief, sepia, of aanpassen (helderheid en contrast -100..100, verzadiging 0..200, neutraal 100). Vormen en tekst blijven losse lagen.',
   paint_nieuw: 'Begin een nieuwe lege tekening (vervangt de huidige; ongedaan maken brengt hem terug). Achtergrond #RRGGBB of transparent, standaard wit.',
   paint_undo: 'Maak de laatste stap ongedaan, ook een stap van de gebruiker.',
   paint_vastleggen: 'Een kleine afbeelding van de tekening als data-URL (PNG, of JPEG als dat niet past; hoogstens 30.000 tekens), om te zien wat er staat.',
@@ -198,22 +198,25 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       if (doc.operations.length + added.length > 2000) throw new Error('te_veel_lagen: maximaal 2000');
       return save(await flatten({ ...doc, operations: [...doc.operations, ...added] }, host.render));
     },
-    paint_laag_wijzigen: ({ index: i, kleur, dikte, dekking, gevuld, tekst, verschuif }) => {
+    paint_laag_wijzigen: async ({ index: i, kleur, dikte, dekking, gevuld, tekst, verschuif }) => {
       const doc = host.document();
       checkIndex(doc, i);
       let op = doc.operations[i];
       const refuse = (field: string) => { throw new Error(`niet_voor_deze_laag: ${field} kan niet bij een ${typeNames[op.type]}`); };
-      if (kleur !== undefined) op = 'color' in op ? { ...op, color: kleur } as Operation : refuse('kleur');
+      if (kleur !== undefined) op = op.type === 'fill' ? await recolorFill(op, kleur, host.render) : 'color' in op ? { ...op, color: kleur } as Operation : refuse('kleur');
       if (dikte !== undefined) op = 'size' in op ? { ...op, size: dikte } as Operation : refuse('dikte');
       if (dekking !== undefined) op = 'opacity' in op ? { ...op, opacity: dekking } as Operation : refuse('dekking');
       if (gevuld !== undefined) op = op.type === 'rectangle' || op.type === 'ellipse' ? { ...op, filled: gevuld } : refuse('gevuld');
       if (tekst !== undefined) op = op.type === 'text' ? { ...op, text: tekst } : refuse('tekst');
-      if (verschuif) op = transformedOperation(op, [1, 0, 0, 1, verschuif.x, verschuif.y], doc);
-      return save({ ...doc, operations: doc.operations.map((item, j) => j === i ? op : item) });
+      const along = new Set(withFills(doc.operations, i));
+      return save({ ...doc, operations: doc.operations.map((item, j) => {
+        const next = j === i ? op : item;
+        return verschuif && along.has(j) ? transformedOperation(next, [1, 0, 0, 1, verschuif.x, verschuif.y], doc) : next;
+      }) });
     },
     paint_laag_verwijderen: ({ indices }) => {
       const doc = host.document(), remove = new Set(indices);
-      for (const i of remove) checkIndex(doc, i);
+      for (const i of indices) { checkIndex(doc, i); for (const j of withFills(doc.operations, i)) remove.add(j); }
       return save({ ...doc, operations: doc.operations.filter((_, i) => !remove.has(i)) });
     },
     paint_bijsnijden: async ({ x, y, breedte, hoogte }) => {

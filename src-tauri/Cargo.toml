@@ -1,6 +1,6 @@
 [package]
 name = "openaec-paint-studio"
-version = "2026.52.0"
+version = "2026.53.0"
 description = "OpenAEC Paint Studio — raster drawing for the built environment"
 authors = ["OpenAEC contributors"]
 edition = "2021"
@@ -18,3 +18,5 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-store = "2"
+# Saving an .ifcx without losing what someone else put in it (openaec/taken-over.json says where it comes from).
+openaec-file = { path = "../openaec/crates/openaec-file" }

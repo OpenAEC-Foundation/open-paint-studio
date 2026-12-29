@@ -2,6 +2,8 @@
 
 Paint runs as a tool in the workplace of the OpenAEC SuperCloud (issue #4). It follows the host contract in OpenAEC-Blueprint `docs/supercloud-koppeling.md` (route A): a static bundle in a sandboxed frame. Files come from and go to **Docs** through `window.openaecHost`; the assistant drives Paint through `window.__OPDS_APP__`.
 
+Every file opens in its own tab. A file is open once: choosing it again brings its tab in front and takes the latest version from Docs, unless the tab has unsaved changes. The assistant works on the tab in front; when the user opens another tab or changes the drawing during an edit, that edit is refused (`bezig`).
+
 ## Build
 
 ```sh
@@ -23,7 +25,7 @@ The tools come from `src/siteAppTools.ts`. Run `pnpm tools:manifest` after you c
 |---|---|
 | **Start** | Waits up to 3 s for `openaecHost` (or the `openaec-host-ready` event). Takes `taal` and `thema`, and follows `openaec-host-preferences`. Opens `initialFileId` if there is one. |
 | **Open (Ctrl+O)** | Lists the files the host offers Paint (`host.list()`) and opens the one you pick. Images become the background of a new document; `.ifcx` files first show their details with the IFCX schema version, and then open as a Paint project. |
-| **Save (Ctrl+S)** | Saves a new version of the open file **in its own format**: PNG, JPEG, WebP, SVG or IFCX, with `{ id, expectedVersion }`. If someone saved in between, the host keeps a copy next to it: Paint shows its name and continues in the copy. |
+| **Save (Ctrl+S)** | Saves a new version of the open file **in its own format**: PNG, JPEG, WebP, SVG or IFCX, with `{ id, expectedVersion }`. If someone saved in between, the host keeps a copy next to it: Paint shows its name and continues in the copy. An `.ifcx` keeps everything that other software put in it. |
 | **Save as (Ctrl+Shift+S)** | A name plus a format (PNG, JPEG, WebP, SVG or the project as `.ifcx`), saved with `{ name }`. Paint uses this when there is no file yet, when the file is read-only (an older version, or locked) or when Paint cannot write the file's format (GIF, TIFF, …). |
 | **Download** | If the host returns an empty `id`, the file was downloaded instead; Paint says so. |
 | **Refusals** | A host error (full space, no access, kind not allowed) appears as a message. The change stays unsaved. |
