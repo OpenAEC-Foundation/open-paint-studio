@@ -26,7 +26,15 @@ export interface PaintHost {
   capture(doc: PaintDocument, width: number, height: number, type?: 'image/png' | 'image/jpeg'): Promise<string>;
   /** The file from Docs that is open in the SuperCloud workplace, if any. */
   file?(): { naam: string; versie: string | number; alleenLezen: boolean; nietOpgeslagen: boolean } | null;
+  /**
+   * Save the drawing in Docs: without a name as a new version of the open file in its own format, with a name as a new
+   * file. Only in the SuperCloud workplace; refusals are Errors with a short code.
+   */
+  exportToDocs?(request: { naam?: string; formaat?: ExportFormat }): Promise<ExportResult>;
 }
+export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'svg' | 'ifcx';
+/** A saved file (a conflict gives a copy under another name), or a download when the host had no place for it. */
+export type ExportResult = { naam: string; versie: string | number; kopie: boolean } | { gedownload: string };
 /** `bevestigen`: the tool changes the drawing, so the SuperCloud asks the user first (docs/supercloud-koppeling.md). */
 export interface SiteAppToolDefinition { name: string; description: string; inputSchema: object; bevestigen?: true }
 export interface SiteAppTools {
@@ -74,6 +82,10 @@ const schemas = {
   }).strict(),
   paint_undo: z.object({}).strict(),
   paint_vastleggen: z.object({ maximaal: z.number().int().min(64).max(1024).optional().describe('langste zijde in px, standaard 256') }).strict(),
+  paint_exporteren: z.object({
+    naam: z.string().trim().min(1).max(120).optional().describe('een nieuw bestand met deze naam; zonder naam een nieuwe versie van het open bestand'),
+    formaat: z.enum(['png', 'jpeg', 'webp', 'svg', 'ifcx']).optional().describe('alleen met een naam; standaard png, ifcx is het Paint-project'),
+  }).strict(),
 };
 type ToolName = keyof typeof schemas;
 
@@ -90,6 +102,7 @@ const descriptions: Record<ToolName, string> = {
   paint_nieuw: 'Begin een nieuwe lege tekening (vervangt de huidige; ongedaan maken brengt hem terug). Achtergrond #RRGGBB of transparent, standaard wit.',
   paint_undo: 'Maak de laatste stap ongedaan, ook een stap van de gebruiker.',
   paint_vastleggen: 'Een kleine afbeelding van de tekening als data-URL (PNG, of JPEG als dat niet past; hoogstens 30.000 tekens), om te zien wat er staat.',
+  paint_exporteren: 'Sla de tekening op in Docs. Zonder naam: een nieuwe versie van het open bestand, in zijn eigen formaat. Met naam: een nieuw bestand naast het open bestand, als PNG, JPEG, WebP, SVG of IFCX (het Paint-project); dat wordt het open bestand. Heeft iemand anders intussen een versie opgeslagen, dan komt er een kopie met een andere naam.',
 };
 
 /** The tools that only read; every other tool changes the drawing. */
@@ -235,6 +248,11 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
         }
       }
       throw new Error('te_groot: de vastlegging past niet');
+    },
+    paint_exporteren: ({ naam, formaat }) => {
+      if (!host.exportToDocs) throw new Error('geen_docs: Paint is hier niet met Docs verbonden');
+      if (formaat && !naam) throw new Error('ongeldige_argumenten: formaat alleen met een naam; een nieuwe versie houdt het formaat van het bestand');
+      return host.exportToDocs({ naam, formaat });
     },
   };
   // One call at a time: a call reads the document the previous one left behind.

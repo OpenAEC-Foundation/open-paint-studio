@@ -33,10 +33,18 @@ The frame has an opaque origin, so there is no `localStorage` or IndexedDB. Sett
 
 ## Assistant
 
-`window.__OPDS_APP__` has `tools()`, `definitions()` and `run(name, args)`. The tool code (zod schemas) is a separate chunk that loads on the first call. There are 12 `paint_` tools:
+`window.__OPDS_APP__` has `tools()`, `definitions()` and `run(name, args)`. The tool code (zod schemas) is a separate chunk that loads on the first call. There are 13 `paint_` tools:
 
 - **Reading:** `paint_stand`, `paint_lagen` and `paint_vastleggen` (an image of the canvas; PNG or JPEG of at most 30,000 characters).
 - **Changing:** all others. The SuperCloud asks the user before it runs them.
+- **Saving:** `paint_exporteren` saves the drawing in Docs.
+  - Without `naam`, it saves a new version of the open file, in the file's own format (like Ctrl+S).
+  - With `naam` (and `formaat`: png, jpeg, webp, svg or ifcx), it saves a new file, which then becomes the open file.
+  - It answers with the name and version, `kopie: true` for a conflict copy, or `gedownload` when the host gave a download.
+  - It refuses with a short code:
+    - `geen_docs` outside the workplace;
+    - `opslaan_als_nodig` for a read-only file or a format Paint cannot write;
+    - `docs_weigert` when the host says no.
 
 `paint_stand` also names the Docs file, its version and whether it has unsaved changes. Every change is one step in the history, so Ctrl+Z undoes it. All tools run in the browser, so none of them needs the `niet_in_browser` refusal.
 
