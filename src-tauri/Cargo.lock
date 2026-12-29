@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "openaec-paint-studio"
-version = "2026.52.0"
+version = "2026.53.0"
 dependencies = [
  "openaec-file",
  "tauri",
