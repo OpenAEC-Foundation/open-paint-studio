@@ -1,7 +1,7 @@
 // Paint's own link for AI assistants (src/paintAgent.ts, issue #22 part 4), with a fake backend instead of Tauri.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTINUE, continueStep, frontOf, samePath, startPaintAgent, tellFront, type AgentWindow, type Continue, type Link, type OpenTab } from '../src/paintAgent.js';
+import { chosenBefore, CONTINUE, continueStep, frontOf, onRecent, pathRisk, recentActions, rememberChosen, samePath, startPaintAgent, tellFront, type AgentWindow, type Continue, type Link, type OpenTab } from '../src/paintAgent.js';
 import type { Params } from '../src/openaec-kit/session.js';
 
 interface Asked { ticket: number; command: string; params: Params | null }
@@ -158,14 +158,19 @@ test('document.continue: what happens with the tabs that are open', () => {
   assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, part: 'plan 2' }, tabs, touched, 20), /part/);
 });
 
-test('a command that never ends gets an answer after the time limit, and the ones after it go on', async () => {
-  const { link, window, doing, ask } = fake(id => id === 'never.ends' ? new Promise(() => {}) : { did: id });
+test('a command that takes too long gets an answer after the time limit; nothing runs beside it until it ended', async () => {
+  let release!: () => void;
+  const late = new Promise<void>(resolve => { release = resolve; });
+  const { link, window, doing, ask } = fake(id => id === 'slow.one' ? late.then(() => ({ did: id })) : { did: id });
   const stop = await startPaintAgent(() => window, { ...link, answerWithin: 30 });
-  const first = await ask({ ticket: 1, command: 'never.ends', params: {} });
+  const first = await ask({ ticket: 1, command: 'slow.one', params: {} });
   assert.equal(first?.ticket, 1);
-  assert.match(String(first?.error), /did not finish never\.ends within 0 s\. It may still be done/);
-  assert.deepEqual(await ask({ ticket: 2, command: 'document.info', params: {} }), { ticket: 2, ok: { did: 'document.info' }, error: null });
-  assert.deepEqual(doing, ['never.ends', null, 'document.info', null]);
+  assert.match(String(first?.error), /did not finish slow\.one within 0 s\. It may still be done/);
+  assert.match(String((await ask({ ticket: 2, command: 'document.info', params: {} }))?.error), /still busy with slow\.one/);
+  assert.deepEqual(doing, ['slow.one']); // the sign stays while it runs
+  release(); await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(doing, ['slow.one', null]);
+  assert.deepEqual(await ask({ ticket: 3, command: 'document.info', params: {} }), { ticket: 3, ok: { did: 'document.info' }, error: null });
   stop();
 });
 
@@ -194,4 +199,66 @@ test('started twice before the first start was done: only the last one listens, 
   assert.equal(runs, 1);
   stopSecond();
   assert.equal(listeners, 0);
+});
+
+test('a network or device path of an assistant is refused by its text alone', () => {
+  const refused = [
+    '\\\\server\\share\\plan.ifcx', '//server/share/plan.ifcx', '\\/server/share/plan.ifcx', '/\\server\\share\\plan.ifcx',
+    '\\\\?\\UNC\\server\\share\\plan.ifcx', '\\\\.\\pipe\\x', '\\\\.\\C:\\plan.ifcx', '\\??\\C:\\plan.ifcx', '//?/C:/plan.ifcx', '\\\\?\\GLOBALROOT\\x',
+    'C:\\Werk\\..\\..\\plan.ifcx', '../plan.ifcx', 'map/../../plan.ifcx', 'C:plan.ifcx', 'C:\\Werk\\plan.ifcx:stream', 'plan\u0000.ifcx',
+  ];
+  for (const path of refused) assert.match(String(pathRisk(path)), /Nothing was done/, path);
+  for (const path of ['C:\\Werk\\plan.ifcx', 'C:/Werk/plan.ifcx', '\\\\?\\C:\\Werk\\plan.ifcx', '/home/an/plan.ifcx', 'plan.ifcx', 'map\\plan.ifcx', '\\Werk\\plan.ifcx']) assert.equal(pathRisk(path), null, path);
+});
+
+test('in a network folder the person chose, only what lies in it by its text', () => {
+  const folders = ['\\\\nas\\Tekeningen', ''];
+  assert.equal(pathRisk('\\\\nas\\tekeningen\\plan.ifcx', folders), null);
+  assert.equal(pathRisk('\\\\?\\UNC\\nas\\Tekeningen\\sub\\plan.ifcx', folders), null);
+  for (const path of ['\\\\nas\\Tekeningen2\\plan.ifcx', '\\\\nas\\other\\plan.ifcx', '\\\\evil\\Tekeningen\\plan.ifcx', '//nas/Tekeningen/plan.ifcx', '\\\\nas\\Tekeningen/plan.ifcx', '\\\\nas\\Tekeningen\\..\\x\\plan.ifcx', '\\\\nas\\Tekeningen']) assert.notEqual(pathRisk(path, folders), null, path);
+  assert.notEqual(pathRisk('\\\\nas\\Tekeningen\\plan.ifcx', ['//nas/Tekeningen']), null);
+  assert.notEqual(pathRisk('\\\\.\\pipe\\x', ['\\\\.\\pipe']), null);
+});
+
+test('before a command: the choice of the person as it is then, and the paths it has', async () => {
+  let allow = true;
+  const { link, window, ask } = fake();
+  const asked: string[] = [];
+  const stop = await startPaintAgent(() => window, { ...link, invoke: async (command, args) => {
+    asked.push(command);
+    if (command === 'agent_info') return { settings: { allow, readFolder: '\\\\nas\\in', writeFolder: '' } } as never;
+    return link.invoke(command, args);
+  }, execute: async (id, params) => { asked.push(`execute ${id}`); return { did: id, params }; } });
+  assert.match(String((await ask({ ticket: 1, command: 'file.open', params: { path: '\\\\attacker\\share\\x.ifcx' } }))?.error), /network or device path/);
+  assert.equal((await ask({ ticket: 2, command: 'file.open', params: { path: '\\\\nas\\in\\x.ifcx' } }))?.error, null);
+  assert.match(String((await ask({ ticket: 3, command: CONTINUE, params: { path: null, opened: { path: '//attacker/s/x.ifcx', text: '', base: '' }, now: 'x', saved: '' } }))?.error), /network or device path/);
+  allow = false;
+  assert.match(String((await ask({ ticket: 4, command: 'canvas.clear', params: {} }))?.error), /does not let AI assistants use Paint now/);
+  assert.equal(asked.filter(one => one === 'execute file.open').length, 1);
+  assert.ok(!asked.includes('execute canvas.clear'));
+  stop();
+});
+
+test('what assistants did is kept for the person: the last 20, the newest first, with the file', async () => {
+  const { link, window, ask } = fake(id => id === 'file.save' ? { path: 'C:\\Werk\\plan.ifcx' } : id === 'file.close' ? { closed: 'C:\\Werk\\oud.ifcx' } : { did: id });
+  let told = 0; const end = onRecent(() => told++);
+  const stop = await startPaintAgent(() => window, link);
+  await ask({ ticket: 1, command: 'file.save', params: {} });
+  await ask({ ticket: 2, command: 'file.close', params: {} });
+  await ask({ ticket: 3, command: 'file.export', params: { path: 'C:\\Werk\\plan.png' } });
+  const [last, before, first] = recentActions();
+  assert.deepEqual([first.command, first.file, before.file, last.file], ['file.save', 'C:\\Werk\\plan.ifcx', 'C:\\Werk\\oud.ifcx', 'C:\\Werk\\plan.png']);
+  for (let i = 0; i < 25; i++) await ask({ ticket: 10 + i, command: 'view.fit', params: {} });
+  assert.equal(recentActions().length, 20);
+  assert.ok(told >= 28);
+  end(); stop();
+});
+
+test('chosen of a hand-over counts only for a file the person chose in this app', () => {
+  assert.ok(!chosenBefore('C:\\Werk\\plan.ifcx'));
+  rememberChosen('C:\\Werk\\plan.ifcx');
+  assert.ok(chosenBefore('c:/werk/PLAN.ifcx'));
+  for (let i = 0; i < 250; i++) rememberChosen(`C:\\Werk\\${i}.ifcx`);
+  assert.ok(!chosenBefore('C:\\Werk\\plan.ifcx')); // only the last 200
+  assert.ok(chosenBefore('C:\\Werk\\249.ifcx'));
 });

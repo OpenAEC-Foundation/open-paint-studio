@@ -58,6 +58,73 @@ interface Asked { ticket: number; command: string; params: Params | null }
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error)) || 'Something went wrong in Paint.';
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The paths an assistant gives.
+
+/** A network folder by its text, the same however it was written: `\\?\UNC\server\share` is `\\server\share`. */
+const network = (path: string) => path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/\\+$/, '').toLowerCase();
+const isShare = (path: string) => /^\\\\[^\\/?.][^\\/]*\\[^\\/]+/.test(path);
+
+/**
+ * Why Paint does not give this path of an assistant to the backend, or null when it may. The backend makes a path whole
+ * (canonicalize) before it looks at the folders, and on Windows a network path makes the computer log on to that server, with
+ * the hash of the person's password. So a network or device path is refused by its text alone, before anything reads or
+ * writes it: `\\server\share`, `//server/share`, mixed slashes, `\\?\UNC\…`, `\\.\…`, `\??\…`. Only in a network folder the
+ * person chose (`folders`) it may be used, and then only what lies in it by its text. `..`, a path relative to a drive
+ * (`C:name`) and a colon further on (a stream of a file) are refused too.
+ */
+export function pathRisk(path: string, folders: readonly string[] = []): string | null {
+  const refuse = (why: string) => `${why} Nothing was done. Use a file in a folder the person chose (app.folders).`;
+  if (/[\u0000-\u001f]/.test(path)) return refuse('This path has a control character in it.');
+  if (/^[\\/][\\/?]\?[\\/]/.test(path) && !/^\\\\\?\\[a-zA-Z]:\\/.test(path) && !/^\\\\\?\\UNC\\/i.test(path)) return refuse('Paint does not take a device path from an assistant.');
+  // \\?\C:\… is a long path on this computer.
+  const rest = /^\\\\\?\\[a-zA-Z]:\\/.test(path) ? path.slice(4) : path;
+  if (/^[\\/]{2}/.test(rest)) {
+    const inShare = !rest.includes('/') && isShare(network(rest)) && folders.some(folder => {
+      const share = network(folder);
+      return !folder.includes('/') && isShare(share) && network(rest).startsWith(`${share}\\`);
+    });
+    if (!inShare) return refuse('Paint does not take a network or device path (\\\\server\\share, //server/share, \\\\?\\UNC\\…, \\\\.\\…) from an assistant.');
+  }
+  if (rest.split(/[\\/]/).includes('..')) return refuse('Paint does not take a path with .. in it from an assistant.');
+  if (/^[a-zA-Z]:(?![\\/])/.test(rest)) return refuse('Paint does not take a path relative to a drive (C:name) from an assistant.');
+  if (rest.indexOf(':', /^[a-zA-Z]:/.test(rest) ? 2 : 0) >= 0) return refuse('Paint does not take a path with a colon further on in it from an assistant.');
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The files the person chose in this app: only for those `chosen` of a hand-over counts.
+
+const CHOSEN_KEY = 'paint-agent-chosen', CHOSEN_MAX = 200;
+let chosenFiles: string[] | null = null;
+const chosenList = () => chosenFiles ??= (() => {
+  try { const list: unknown = JSON.parse(globalThis.localStorage?.getItem(CHOSEN_KEY) ?? '[]'); return Array.isArray(list) ? list.filter((one): one is string => typeof one === 'string') : []; }
+  catch { return []; }
+})();
+/** The person opened or saved this file in Paint. The last 200 are kept, also after a restart. */
+export function rememberChosen(path: string): void {
+  if (!path) return;
+  chosenFiles = [path, ...chosenList().filter(one => !samePath(one, path))].slice(0, CHOSEN_MAX);
+  try { globalThis.localStorage?.setItem(CHOSEN_KEY, JSON.stringify(chosenFiles)); } catch { /* only for this session then */ }
+}
+export const chosenBefore = (path: string): boolean => chosenList().some(one => samePath(one, path));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What assistants did, for the person (the window "Verbinden met AI").
+
+export interface Action { at: number; command: string; file: string | null; error: string | null }
+let recent: readonly Action[] = [];
+const watchers = new Set<() => void>();
+/** The last 20, the newest first. Only in memory. */
+export const recentActions = (): readonly Action[] => recent;
+export function onRecent(listener: () => void): () => void { watchers.add(listener); return () => void watchers.delete(listener); }
+function remember(command: string, params: Params, ok: unknown, error: string | null) {
+  const value = ok && typeof ok === 'object' ? ok as { path?: unknown; closed?: unknown } : {};
+  const file = [value.path, value.closed, params.path].find((one): one is string => typeof one === 'string' && one !== '') ?? null;
+  recent = [{ at: Date.now(), command, file, error }, ...recent].slice(0, 20);
+  watchers.forEach(listener => listener());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The drawing in front.
 
 /** The `Front` of a tab: its file (none when it has no place on this computer yet), and whether it has unsaved work. */
@@ -126,32 +193,63 @@ let current: (() => AgentWindow) | null = null;
 /** Which start is the last: React may start the link again before the first one stopped. */
 let starts = 0, owner = 0;
 
+class TooLong extends Error {}
 /** The answer of a command, or an error once it took too long. The command itself may still go on: the session has no way to
  * stop it. A hand-over is not limited: refusing it while it goes on would give the work twice. */
 function within<T>(work: Promise<T>, limit: number, command: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Paint did not finish ${command} within ${Math.round(limit / 1000)} s. It may still be done: look with document.inspect before you try again.`)), limit); });
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new TooLong(`Paint did not finish ${command} within ${Math.round(limit / 1000)} s. It may still be done: look with document.inspect before you try again.`)), limit); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/** A command that took too long and still runs: nothing else runs beside it. */
+let slow: string | null = null;
+
+interface Choice { settings?: { allow?: boolean; readFolder?: string; writeFolder?: string } }
+/** What the person chose, as it is when the command starts, not when it came in; and the paths it has. */
+async function allowedNow(to: Link, command: string, params: Params) {
+  const info = await to.invoke<Choice | null>('agent_info').catch(() => null), settings = info && typeof info === 'object' ? info.settings : undefined;
+  // The person's own work moves along also when assistants may not come in (link.rs `serve`).
+  if (command !== CONTINUE && settings?.allow === false) throw new Error('The person does not let AI assistants use Paint now. Nothing was done.');
+  const folders = [settings?.readFolder, settings?.writeFolder].filter((one): one is string => !!one);
+  for (const path of [params.path, (params.opened as Opened | null | undefined)?.path]) {
+    const risk = typeof path === 'string' ? pathRisk(path, folders) : null;
+    if (risk) throw new Error(risk);
+  }
 }
 
 /** Every request gets its answer with its ticket, also when the command throws or the answer cannot be sent. */
 async function obey(to: Link, window: () => AgentWindow, { ticket, command, params }: Asked) {
   let answer: { ok: unknown; error: string | null };
-  const assistant = command !== CONTINUE;
+  const assistant = command !== CONTINUE, given = params ?? {};
+  let shown = false, stillRuns = false;
   try {
+    if (slow) throw new Error(`Paint is still busy with ${slow}, which took too long. Nothing was done; try again in a while.`);
+    await allowedNow(to, command, given);
     if (assistant) {
-      window().doing(command);
-      answer = { ok: (await within(to.execute(command, params ?? {}, 'assistant'), to.answerWithin ?? ANSWER_WITHIN, command)) ?? null, error: null };
+      window().doing(command); shown = true;
+      const work = to.execute(command, given, 'assistant');
+      try {
+        answer = { ok: (await within(work, to.answerWithin ?? ANSWER_WITHIN, command)) ?? null, error: null };
+      } catch (error) {
+        // The sign stays, and the next command waits, until it really ended.
+        if (error instanceof TooLong) {
+          stillRuns = true; slow = command;
+          void work.catch(() => {}).finally(() => { slow = null; try { window().doing(null); } catch { /* the sign only */ } });
+        }
+        throw error;
+      }
     } else {
       await window().loaded();
-      await window().goOn((params ?? {}) as Continue);
+      await window().goOn(given as Continue);
       answer = { ok: null, error: null };
     }
   } catch (error) {
     answer = { ok: null, error: said(error) };
   } finally {
-    if (assistant) try { window().doing(null); } catch { /* the sign only */ }
+    if (shown && !stillRuns) try { window().doing(null); } catch { /* the sign only */ }
   }
+  remember(command, given, answer.ok, answer.error);
   try {
     await to.invoke('agent_reply', { ticket, ...answer });
   } catch (error) {
