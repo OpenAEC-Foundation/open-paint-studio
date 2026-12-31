@@ -1,0 +1,6 @@
+# The --change commands that CI gives openaec/check/check_tool.py with openaec/everything.ifcx (.github/workflows/build.yml).
+# One command=params per line. Each must change any document, also openaec/check/shared.ifcx of another tool,
+# without a window and without drawing pixels. The first is also the change of "one document for everyone".
+draw.shapes={"shapes": [{"kind": "rectangle", "from": {"x": 4, "y": 4}, "to": {"x": 30, "y": 20}, "color": "#dc2626", "filled": true}]}
+canvas.background={"color": "#fef3c7"}
+image.rotate={"direction": "right"}
