@@ -208,6 +208,23 @@ test.describe('desktop app', () => {
     await expect(cloud(page)).toContainText('Je bent nog geen lid van een omgeving'); await expect(cloudButton(page, 'Ophalen')).toHaveCount(0); await expect(cloud(page).locator('.huisstijl-error')).toHaveCount(0);
   });
 
+  test('a sign-in that does not fit in the credential store: the window says it lasts only until Paint closes, in Dutch and English', async ({ page }) => {
+    await desktop(page, { account: sam });
+    for (const [language, name, environment, message] of [
+      ['nl', 'Huisstijl', 'Omgeving', 'Paint onthoudt deze aanmelding alleen tot je Paint sluit'],
+      ['en', 'House style', 'Environment', 'Paint only remembers this sign-in until you close it'],
+    ]) {
+      if (language === 'en') { await page.evaluate(() => localStorage.setItem('paint-language', 'en')); await page.reload(); }
+      const area = page.getByRole('dialog', { name }).locator('.huisstijl-cloud');
+      await page.getByRole('button', { name, exact: true }).click();
+      await expect(area.getByLabel(environment)).toHaveValue('voorbeeld'); await expect(area.getByRole('note')).toHaveCount(0);
+      // Asking for the trade names renewed the sign-in, and the new one did not fit: Paint asks who is signed in again.
+      await mock(page, state => { state.account = { ...(state.account as object), untilClosed: true }; });
+      await area.getByLabel(environment).selectOption('advies');
+      await expect(area.getByRole('note')).toContainText(message);
+    }
+  });
+
   test('back to the OpenAEC house style', async ({ page }) => {
     await desktop(page, { installed: voorbeeldbouw });
     await expect(page.locator('.brand-palette button')).toHaveCount(brandColors.length);
