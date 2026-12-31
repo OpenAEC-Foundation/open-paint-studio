@@ -64,8 +64,8 @@ async function idle(page: Page) { await expect(processing(page)).toHaveCount(0);
  * photo; rotate and the like only without vector objects), never by the screen. A hook on `HTMLImageElement.decode` would also
  * catch the screen after the change, where the old key handler still runs. `window.fired` says that it happened.
  */
-type During = { keys?: { key: string; ctrlKey?: boolean; shiftKey?: boolean }[]; click?: string; tab?: number; rotate?: boolean };
-const during = (page: Page, what: During) => page.evaluate(({ keys, click, tab, rotate }) => {
+type During = { keys?: { key: string; ctrlKey?: boolean; shiftKey?: boolean }[]; click?: string; tab?: number; rotate?: boolean; background?: string };
+const during = (page: Page, what: During) => page.evaluate(({ keys, click, tab, rotate, background }) => {
   const original = HTMLCanvasElement.prototype.toDataURL, place = window as unknown as { fired?: boolean; answer?: string; __OPDS_APP__: Assistant };
   place.fired = false; place.answer = undefined;
   HTMLCanvasElement.prototype.toDataURL = function (...args: Parameters<HTMLCanvasElement['toDataURL']>) {
@@ -74,6 +74,7 @@ const during = (page: Page, what: During) => page.evaluate(({ keys, click, tab, 
     if (click === 'undo') document.querySelector<HTMLButtonElement>('.titlebar [aria-label=Undo]')!.click();
     else if (click) [...document.querySelectorAll<HTMLButtonElement>('.paint-ribbon button')].find(button => button.textContent === click || button.getAttribute('aria-label') === click)!.click();
     if (tab !== undefined) document.querySelectorAll<HTMLElement>('.document-tab .tab-select')[tab].click();
+    if (background) { const select = document.querySelector<HTMLSelectElement>('.paint-ribbon select[aria-label=Achtergrond]')!; select.value = background; select.dispatchEvent(new Event('change', { bubbles: true })); }
     if (rotate) place.__OPDS_APP__.run('paint_draaien', { richting: 'rechts' }).then(() => { place.answer = 'done'; }, (error: Error) => { place.answer = error.message; });
     return original.apply(this, args);
   };
@@ -390,6 +391,17 @@ test.describe('Undo during a render', () => {
     await during(page, { click: 'undo' }); await grayscale(page); await idle(page); expect(await fired(page)).toBe(true);
     await expect(items(page)).toHaveCount(1); await expect.poll(() => color(page, 5, 5)).toEqual(red);
     await expect(toast(page)).toContainText('De tekening is intussen veranderd. Probeer het opnieuw.');
+  });
+  test('the background chosen during a render waits for it, and both are a step of their own', async ({ page }) => {
+    // Since #22 part 2 the commands go one at a time: the background no longer goes in at once over the render, which then
+    // said that the drawing had changed. Now it follows the render, and Undo takes them back in order.
+    await largePhoto(page); await ribbonTab(page, 'Start'); await idle(page); expect((await stand(page)).achtergrond).toBe('transparent');
+    await during(page, { background: '#ffffff' }); await (await menu(page, 'Filters')).getByRole('button', { name: 'Grijswaarden', exact: true }).click(); await idle(page);
+    expect(await fired(page)).toBe(true);
+    await expect.poll(async () => (await stand(page)).achtergrond).toBe('#ffffff'); expect(isGrey(await color(page, 5, 5))).toBe(true);
+    await expect(toast(page).filter({ hasText: 'intussen veranderd' })).toHaveCount(0); await expect(items(page)).toHaveCount(1);
+    await away(page); await page.keyboard.press('Control+z'); await expect.poll(async () => (await stand(page)).achtergrond).toBe('transparent'); expect(isGrey(await color(page, 5, 5))).toBe(true);
+    await page.keyboard.press('Control+z'); await expect.poll(() => color(page, 5, 5)).toEqual(red); expect((await stand(page)).achtergrond).toBe('transparent'); await expect(items(page)).toHaveCount(1);
   });
 });
 
