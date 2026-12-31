@@ -1,6 +1,7 @@
 mod document;
 mod huisstijl;
 mod launch;
+pub mod tool;
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
 #[cfg(target_os = "macos")]
 use tauri::{Emitter, Manager};
@@ -23,6 +24,10 @@ fn read_launch_file(app: tauri::AppHandle, files: tauri::State<'_, OpenFiles>) -
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Started as its command line (--cli, --mcp), as an AppImage or an MCP client does: paint-cli does it.
+    if let Some(code) = openaec_command::cli::hand_over(tool::APP) {
+        std::process::exit(code)
+    }
     let paths = launch::launch_paths(std::env::args_os().skip(1));
     tauri::Builder::default()
         .manage(OpenFiles(Mutex::new(paths.into())))

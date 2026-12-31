@@ -1,1 +1,6 @@
-fn main() { tauri_build::build() }
+mod openaec_bundle;
+
+fn main() {
+    openaec_bundle::module("..");
+    tauri_build::build()
+}
