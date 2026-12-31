@@ -110,6 +110,9 @@ jobs:
             security list-keychains -d user -s "$RUNNER_TEMP/paint.keychain-db" login.keychain-db
             rm "$RUNNER_TEMP/paint.p12"
           fi
+      - name: Keep the display libraries of the computer out of the AppImage
+        if: runner.os == 'Linux'
+        run: echo "LINUXDEPLOY_EXCLUDED_LIBRARIES=$(bash scripts/check-appimage.sh --excluded)" >> "$GITHUB_ENV"
       - name: Native build
         shell: bash
         env:
@@ -131,6 +134,15 @@ jobs:
           else
             pnpm tauri build --bundles '${{ matrix.bundles }}'
           fi
+      - name: Start the AppImage as OpenAEC Linux does
+        if: runner.os == 'Linux'
+        run: bash scripts/check-appimage.sh src-tauri/target/release/bundle/appimage/*.AppImage appimage-check
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: appimage-check
+          path: appimage-check/
+          if-no-files-found: ignore
       - name: Sign and verify distributable artifacts
         if: github.event_name == 'workflow_dispatch' && inputs.sign
         env:

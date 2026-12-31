@@ -2141,6 +2141,7 @@ name = "openaec-paint-studio"
 version = "2026.53.0"
 dependencies = [
  "base64 0.22.1",
+ "glib",
  "openaec-file",
  "openaec-huisstijl",
  "serde_json",

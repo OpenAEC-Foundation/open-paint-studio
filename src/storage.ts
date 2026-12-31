@@ -175,12 +175,16 @@ export function readSetting(key: string): string | null {
 export function writeSetting(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* no storage in this frame; the setting lasts this session */ }
 }
+/** The folder of OPENAEC_MAP, where the dialogs start (src-tauri/src/environment.rs); without it the system chooses, as ever. */
+const workFolder = () => (window as { __PAINT_WORK_FOLDER__?: string }).__PAINT_WORK_FOLDER__;
+/** A name goes in the work folder; a path keeps its own. */
+export const placeFor = (name: string, folder = workFolder()) => folder && !/[/\\]/.test(name) ? `${folder.replace(/[/\\]$/, '')}/${name}` : name;
 export async function saveFile(title: string, data: Blob, extension: string) {
   const name = `${fileName(title.replace(/\.[^.]*$/, ''))}.${extension}`;
   if (isDesktop()) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const { writeFile } = await import('@tauri-apps/plugin-fs');
-    const path = await save({ defaultPath: name, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+    const path = await save({ defaultPath: placeFor(name), filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
     if (!path) return false;
     await writeFile(path, new Uint8Array(await data.arrayBuffer()));
   } else {
@@ -193,7 +197,7 @@ const invoke = async <T>(command: string, parameters: object) => (await import('
 /** Lets the user choose files on this computer (desktop app); null when they did not. */
 export async function chooseFiles(name: string, extensions: string[]): Promise<File & { path: string } | null> {
   const { open } = await import('@tauri-apps/plugin-dialog');
-  const path = await open({ multiple: false, directory: false, filters: [{ name, extensions }] });
+  const folder = workFolder(), path = await open({ multiple: false, directory: false, filters: [{ name, extensions }], ...(folder && { defaultPath: folder }) });
   return path ? readFrom(path) : null;
 }
 export const baseName = (path: string) => path.split(/[/\\]/).pop() ?? path;
@@ -202,7 +206,7 @@ export const readFrom = async (path: string) => withPath(await invoke<ArrayBuffe
 export async function choosePath(name: string, extension: string): Promise<string | null> {
   const { save } = await import('@tauri-apps/plugin-dialog');
   const ask = (defaultPath: string) => save({ defaultPath, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] }), right = (path: string) => path.toLowerCase().endsWith(`.${extension}`);
-  const path = await ask(name);
+  const path = await ask(placeFor(name));
   if (!path || right(path)) return path;
   // Not every system adds the extension. Asked again with it: then the system also says when that file is there already.
   const again = await ask(`${path}.${extension}`);

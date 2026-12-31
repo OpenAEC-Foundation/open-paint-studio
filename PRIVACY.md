@@ -32,7 +32,9 @@ statistics, no crash reports and no identifiers, and sends nothing in the
 background. It does not check for updates and makes no calls to an AI
 service. There is no analytics or error-reporting library among its
 dependencies. The fonts are bundled, so nothing is loaded from a font
-service.
+service. This is the same in managed mode (`OPENAEC_BEHEERD=1`, see the
+[README](README.md#openaec-linux-and-managed-mode)), where a later version that
+does check for updates has to leave that out.
 
 The technical guarantee is the content security policy of the app window, in
 `src-tauri/tauri.conf.json`. The page may only connect to itself, to the
