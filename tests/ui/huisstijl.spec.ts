@@ -70,6 +70,8 @@ async function desktop(page: Page, start: Partial<Mock> = {}) {
 }
 const mock = <T>(page: Page, change: (state: Mock) => T) => page.evaluate(`(${change.toString()})(window.huisstijlMock)`) as Promise<T>;
 const calls = (page: Page) => mock(page, state => state.calls.map(call => call.command));
+/** The browser is open: the status shows a moment before the Tauri command arrives, so wait for the stand-in to wait. */
+const waiting = (page: Page) => expect.poll(() => mock(page, state => typeof state.finish)).toBe('function');
 
 /** OpenAEC everywhere: the palette of the app, no colours of a company and no logo, so no Logo invoegen either. */
 async function openaec(page: Page) {
@@ -156,6 +158,7 @@ test.describe('desktop app', () => {
     expect((await calls(page)).filter(command => /account|trade|fetch/.test(command)).every(command => command === 'account_status')).toBe(true);
     await cloudButton(page, 'Inloggen').click();
     await expect(cloud(page).getByRole('status')).toContainText('Ga verder in je browser');
+    await waiting(page);
     expect((await mock(page, state => state.calls.find(call => call.command === 'account_sign_in')))?.args).toEqual({ language: 'nl' });
     await mock(page, state => state.finish!());
     await expect(cloud(page)).toContainText('Ingelogd als Sam Voorbeeld');
@@ -183,6 +186,7 @@ test.describe('desktop app', () => {
     await status(page).click();
     for (const [code, message] of [['port_in_use', 'een andere OpenAEC-tool is al aan het inloggen'], ['access_denied', 'geen toegang gegeven'], ['offline', 'Geen verbinding met de OpenAEC-cloud'], ['credential_store', 'Een map kiezen werkt zonder account']]) {
       await cloudButton(page, 'Inloggen').click(); await expect(cloud(page).getByRole('status')).toBeVisible();
+      await waiting(page);
       await page.evaluate(error => (window as unknown as { huisstijlMock: Mock }).huisstijlMock.finish!(error), code);
       await expect(cloud(page).locator('.huisstijl-error')).toContainText(message);
     }
