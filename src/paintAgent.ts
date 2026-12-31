@@ -26,8 +26,9 @@ export interface AgentWindow {
   /** Resolves once the drafts are back: a session without a window may hand its work over right after `agent_start`. */
   loaded(): Promise<void>;
   /** Takes the document over in a tab (`continueStep` says how). Resolves when it is there; throws, in English, when it would
-   * lose something. Then nothing changed, and the session without a window keeps its work. */
-  goOn(kept: Continue): Promise<void>;
+   * lose something. Then nothing changed, and the session without a window keeps its work. `risk` is `pathRisk` with the folders
+   * the person chose, for `continueStep`. */
+  goOn(kept: Continue, risk: (path: string) => string | null): Promise<void>;
   /** The command of an assistant that runs now, or null when it is done: the screen shows it. */
   doing(command: string | null): void;
   /** The file of every tab: an assistant does not write over one of those with an export. */
@@ -85,7 +86,8 @@ export function pathRisk(path: string, folders: readonly string[] = []): string 
     });
     if (!inShare) return refuse('Paint does not take a network or device path (\\\\server\\share, //server/share, \\\\?\\UNC\\…, \\\\.\\…) from an assistant.');
   }
-  if (rest.split(/[\\/]/).includes('..')) return refuse('Paint does not take a path with .. in it from an assistant.');
+  // Windows drops dots and spaces at the end of a name: `.. ` and `...` climb as `..` does.
+  if (rest.split(/[\\/]/).some(part => /^\.\.[. ]*$/.test(part))) return refuse('Paint does not take a path with .. in it from an assistant.');
   if (/^[a-zA-Z]:(?![\\/])/.test(rest)) return refuse('Paint does not take a path relative to a drive (C:name) from an assistant.');
   if (rest.indexOf(':', /^[a-zA-Z]:/.test(rest) ? 2 : 0) >= 0) return refuse('Paint does not take a path with a colon further on in it from an assistant.');
   return null;
@@ -164,16 +166,31 @@ export type Step =
   | { kind: 'front'; id: string }
   | { kind: 'nothing' }
   | { kind: 'open'; path: string; chosen: boolean; reuse?: string }
-  | { kind: 'work'; path: string | null; chosen: boolean; opened: Opened | null; now: string; saved: string; replace?: string; reuse?: string; apart?: boolean };
+  | { kind: 'work'; path: string | null; chosen: boolean; opened: Opened | null; now: string; saved: string; replace?: string; reuse?: string; apart?: 'tab' | 'path' };
 
-/** Decides what `document.continue` does with the tabs that are open; `limit` is how many tabs Paint keeps. Work that cannot go
- * into the tab of its file (that tab has changes of its own, or was saved meanwhile) goes `apart`: in a new tab without a file.
- * Throws, in English, when it would lose something; then the session without a window keeps the work. */
-export function continueStep(kept: Continue, tabs: OpenTab[], front: { id: string; untouched: boolean } | null, limit: number): Step {
+/**
+ * Decides what `document.continue` does with the tabs that are open; `limit` is how many tabs Paint keeps. Work that cannot go
+ * into the tab of its file goes `apart`, in a new tab without a file: when that tab has changes of its own or was saved
+ * meanwhile ('tab'), or when the path is one Paint does not take from an assistant (`risk`, as pathRisk) and is no file the
+ * person chose (`chosen`) nor open in a tab ('path'). Without work such a path is refused: Paint would read it. Throws, in
+ * English, when it would lose something; then the session without a window keeps the work.
+ */
+export function continueStep(kept: Continue, tabs: OpenTab[], front: { id: string; untouched: boolean } | null, limit: number, risk: (path: string) => string | null = () => null): Step {
   if (kept.part) throw new Error('Paint keeps one drawing in a file, so it cannot go on with a part of one. Nothing was taken over.');
   const path = kept.path || null, chosen = kept.chosen === true;
   const work = typeof kept.now === 'string' ? { now: kept.now, saved: typeof kept.saved === 'string' ? kept.saved : '' } : null;
   const there = path ? tabs.find(tab => tab.path !== null && samePath(tab.path, path)) : undefined;
+  const apart = (why: 'tab' | 'path', reason: string): Step => {
+    const reuse = front?.untouched ? front.id : undefined;
+    if (!reuse && tabs.length >= limit) throw new Error(`${reason} Paint has ${limit} drawings open, so nothing was taken over; it can go on once the person closed a tab.`);
+    return { kind: 'work', path: null, chosen: false, opened: null, now: work!.now, saved: '', apart: why, ...(reuse && { reuse }) };
+  };
+  // A tab that has the file already reads nothing; the person's own file they may open from anywhere.
+  const risky = there ? null : [path, kept.opened?.path].map(one => one && !(chosen && path && samePath(one, path)) ? risk(one) : null).find(Boolean) ?? null;
+  if (risky) {
+    if (!work) throw new Error(risky);
+    return apart('path', 'Paint does not give this path to the tab.');
+  }
   if (!work || work.now === work.saved) {
     if (there) return { kind: 'front', id: there.id };
     // A new drawing that is still empty: only of use beside others.
@@ -181,9 +198,7 @@ export function continueStep(kept: Continue, tabs: OpenTab[], front: { id: strin
   } else if (there?.unsaved || (there?.openedText != null && kept.opened && there.openedText !== kept.opened.text)) {
     // The tab has changes of its own, or it was saved here meanwhile: saving would merge the two, but what the person did would be
     // gone from the screen.
-    const reuse = front?.untouched ? front.id : undefined;
-    if (!reuse && tabs.length >= limit) throw new Error(`The app has changes of its own in this file, and ${limit} drawings open. Nothing was taken over; it can go on once the person closed a tab.`);
-    return { kind: 'work', path: null, chosen: false, opened: null, now: work.now, saved: '', apart: true, ...(reuse && { reuse }) };
+    return apart('tab', 'The app has changes of its own in this file.');
   }
   const reuse = !there && front?.untouched ? front.id : undefined;
   if (!there && !reuse && tabs.length >= limit) throw new Error(`Paint has ${limit} drawings open. Nothing was taken over; it can go on once the person closed a tab.`);
@@ -217,10 +232,14 @@ async function allowedNow(to: Link, command: string, params: Params) {
   // The person's own work moves along also when assistants may not come in (link.rs `serve`).
   if (command !== CONTINUE && settings?.allow === false) throw new Error('The person does not let AI assistants use Paint now. Nothing was done.');
   const folders = [settings?.readFolder, settings?.writeFolder].filter((one): one is string => !!one);
+  const risk = (path: string) => pathRisk(path, folders);
+  // A hand-over is looked at by continueStep: what it reads from the path, and what it only takes along.
+  if (command === CONTINUE) return risk;
   for (const path of [params.path, (params.opened as Opened | null | undefined)?.path]) {
-    const risk = typeof path === 'string' ? pathRisk(path, folders) : null;
-    if (risk) throw new Error(risk);
+    const why = typeof path === 'string' ? risk(path) : null;
+    if (why) throw new Error(why);
   }
+  return risk;
 }
 
 /** Every request gets its answer with its ticket, also when the command throws or the answer cannot be sent. */
@@ -230,7 +249,7 @@ async function obey(to: Link, window: () => AgentWindow, { ticket, command, para
   let shown = false, stillRuns = false;
   try {
     if (slow) throw new Error(`Paint is still busy with ${slow}, which took too long. Nothing was done; try again in a while.`);
-    await allowedNow(to, command, given);
+    const risk = await allowedNow(to, command, given);
     if (assistant) {
       window().doing(command); shown = true;
       const work = to.execute(command, given, 'assistant');
@@ -246,7 +265,7 @@ async function obey(to: Link, window: () => AgentWindow, { ticket, command, para
       }
     } else {
       await window().loaded();
-      await window().goOn(given as Continue);
+      await window().goOn(given as Continue, risk);
       answer = { ok: null, error: null };
     }
   } catch (error) {

@@ -121,11 +121,12 @@ An `.ifcx` file from another tool keeps that tool's header.
 | --- | --- | --- |
 | A draft of every open tab: the drawing with its images and, for a drawing from an `.ifcx` file, that file's path, name and text | IndexedDB database `openaec-paint` | to restore your work after a crash or restart |
 | Theme and language | `localStorage` keys `paint-theme` and `paint-language` | to start with your settings |
+| The full paths of the files you opened or saved in the desktop app, at most the last 200 | `localStorage` key `paint-agent-chosen` | so that an AI assistant that hands a drawing back (`document.continue`) can go on in a file only if you chose it yourself in Paint. It stays on this computer and is never sent anywhere; older paths drop off after 200, and it goes away with the other data of the app window (see below) |
 | What assistants may do (`agents.json`); while the app or `paint-cli` runs, its port and token (`agent-connection-*.json`, `agent-control-*.token`), and which file was in front (`agent-document-*.json`, kept for a week) | the settings folder `%APPDATA%\OpenAEC\paint` (Windows), `~/Library/Application Support/OpenAEC/paint` (macOS), `~/.config/openaec/paint` (Linux) | to let `paint-cli` find the open app, and go on in the same file when the app closes |
 | Your sign-in, only when you sign in: the tokens, which also hold your name, e-mail address and environments | the credential store of your system (Windows Credential Manager, macOS Keychain, Secret Service on Linux), service `eu.openaec.account` | to stay signed in, in every OpenAEC tool on this computer. Tokens that are too long for the Windows Credential Manager (an account with many environments) stay in the memory of Paint only, until you close it |
 | The house style you fetched, with the company details your role may see (for an administrator possibly the Chamber of Commerce number and IBAN), and which house style is chosen (`actief.json`) | `%LOCALAPPDATA%\OpenAEC\huisstijl`, `~/Library/Caches/OpenAEC/huisstijl` or `~/.cache/openaec/huisstijl` | to use it without internet, in every OpenAEC tool on this computer |
 
-The first two live in the data folder of the app window, under the app identifier
+The first three live in the data folder of the app window, under the app identifier
 `org.openaec.paint-studio`:
 
 - **Windows:** `%LOCALAPPDATA%\org.openaec.paint-studio\`

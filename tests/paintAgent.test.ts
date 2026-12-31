@@ -7,7 +7,7 @@ import type { Params } from '../src/openaec-kit/session.js';
 interface Asked { ticket: number; command: string; params: Params | null }
 
 /** A backend that records every call, and a window that records what it is asked. */
-function fake(run: (id: string, params: Params) => unknown = id => ({ did: id }), goOn: (kept: Continue) => Promise<void> = async () => {}) {
+function fake(run: (id: string, params: Params) => unknown = id => ({ did: id }), goOn: (kept: Continue, risk: (path: string) => string | null) => Promise<void> = async () => {}) {
   const calls: { command: string; args?: Record<string, unknown> }[] = [], handlers = new Map<string, (params: Params) => unknown>(), doing: (string | null)[] = [], continued: Continue[] = [];
   let send: ((event: { payload: Asked }) => void) | null = null, unlistened = false;
   const link: Link = {
@@ -21,7 +21,7 @@ function fake(run: (id: string, params: Params) => unknown = id => ({ did: id })
     execute: async (id, params, by) => { assert.equal(by, 'assistant'); return run(id, params); },
     onCommand: (id, handler) => { handlers.set(id, handler); return () => handlers.delete(id); },
   };
-  const window: AgentWindow = { loaded: async () => {}, goOn: async kept => { continued.push(kept); await goOn(kept); }, doing: command => { doing.push(command); }, openPaths: () => [] };
+  const window: AgentWindow = { loaded: async () => {}, goOn: async (kept, risk) => { continued.push(kept); await goOn(kept, risk); }, doing: command => { doing.push(command); }, openPaths: () => [] };
   /** Sends a command as the backend does, and waits until its answer went back. */
   const ask = async (payload: Asked) => {
     const reply = () => calls.find(call => call.command === 'agent_reply' && call.args?.ticket === payload.ticket);
@@ -146,11 +146,11 @@ test('document.continue: what happens with the tabs that are open', () => {
   assert.deepEqual(continueStep({ path: 'C:/c.ifcx', chosen: false, now: 'drawn', saved: 'file' }, tabs, untouched, 20), { kind: 'work', path: 'C:/c.ifcx', chosen: false, opened: null, now: 'drawn', saved: 'file', reuse: '2' });
 
   // Apart, in a new tab without a file, so nothing is lost: the tab has changes of its own, or the file was saved here meanwhile.
-  const apart = { kind: 'work', path: null, chosen: false, opened: null, now: 'drawn', saved: '', apart: true };
+  const apart = { kind: 'work', path: null, chosen: false, opened: null, now: 'drawn', saved: '', apart: 'tab' };
   assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched, 20), apart);
   assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', false, 'saved again'), tab('2', null)], untouched, 20), { ...apart, reuse: '2' });
   // And refused when there is no room for it: the session without a window keeps it.
-  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched, 1), /changes of its own in this file, and 1 drawings open/);
+  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched, 1), /changes of its own in this file\. Paint has 1 drawings open, so nothing was taken over/);
   // As many tabs as Paint keeps: refused, unless the drawing is open already or the empty tab takes it.
   const full = Array.from({ length: 3 }, (_, i) => tab(String(i), `C:/${i}.ifcx`));
   assert.throws(() => continueStep({ path: 'C:/new.ifcx', chosen: true }, full, { id: '2', untouched: false }, 3), /3 drawings open/);
@@ -208,7 +208,9 @@ test('a network or device path of an assistant is refused by its text alone', ()
   const refused = [
     '\\\\server\\share\\plan.ifcx', '//server/share/plan.ifcx', '\\/server/share/plan.ifcx', '/\\server\\share\\plan.ifcx',
     '\\\\?\\UNC\\server\\share\\plan.ifcx', '\\\\.\\pipe\\x', '\\\\.\\C:\\plan.ifcx', '\\??\\C:\\plan.ifcx', '//?/C:/plan.ifcx', '\\\\?\\GLOBALROOT\\x',
-    'C:\\Werk\\..\\..\\plan.ifcx', '../plan.ifcx', 'map/../../plan.ifcx', 'C:plan.ifcx', 'C:\\Werk\\plan.ifcx:stream', 'plan\u0000.ifcx',
+    'C:\\Werk\\..\\..\\plan.ifcx', 'C:\\Werk\\.. \\plan.ifcx', 'C:\\Werk\\...\\plan.ifcx', 'C:/Werk/.. ./plan.ifcx',
+    // Windows makes these whole, out of the drive into the devices: only literal \\?\\ with a drive is a long local path.
+    '//?/C:/../UNC/srv/share/x.png', '/\\?\\C:\\..\\UNC\\srv\\share\\x.png', '\\/?/c:/x/../../UNC/srv/share/x.png', '\\\\?\\C:\\..\\UNC\\srv\\share\\x.png', '\\\\?\\C:/x.png', '\\\\?\\C:\\x\\.. \\..\\UNC\\s\\x.png', '../plan.ifcx', 'map/../../plan.ifcx', 'C:plan.ifcx', 'C:\\Werk\\plan.ifcx:stream', 'plan\u0000.ifcx',
   ];
   for (const path of refused) assert.match(String(pathRisk(path)), /Nothing was done/, path);
   for (const path of ['C:\\Werk\\plan.ifcx', 'C:/Werk/plan.ifcx', '\\\\?\\C:\\Werk\\plan.ifcx', '/home/an/plan.ifcx', 'plan.ifcx', 'map\\plan.ifcx', '\\Werk\\plan.ifcx']) assert.equal(pathRisk(path), null, path);
@@ -225,7 +227,8 @@ test('in a network folder the person chose, only what lies in it by its text', (
 
 test('before a command: the choice of the person as it is then, and the paths it has', async () => {
   let allow = true;
-  const { link, window, ask } = fake();
+  // The hand-over is decided with the tabs, as the window does (continueStep).
+  const { link, window, ask } = fake(undefined, async (kept, risk) => { continueStep(kept, [], null, 20, risk); });
   const asked: string[] = [];
   const stop = await startPaintAgent(() => window, { ...link, invoke: async (command, args) => {
     asked.push(command);
@@ -234,7 +237,10 @@ test('before a command: the choice of the person as it is then, and the paths it
   }, execute: async (id, params) => { asked.push(`execute ${id}`); return { did: id, params }; } });
   assert.match(String((await ask({ ticket: 1, command: 'file.open', params: { path: '\\\\attacker\\share\\x.ifcx' } }))?.error), /network or device path/);
   assert.equal((await ask({ ticket: 2, command: 'file.open', params: { path: '\\\\nas\\in\\x.ifcx' } }))?.error, null);
-  assert.match(String((await ask({ ticket: 3, command: CONTINUE, params: { path: null, opened: { path: '//attacker/s/x.ifcx', text: '', base: '' }, now: 'x', saved: '' } }))?.error), /network or device path/);
+  // Work comes along, also for a path Paint does not read; without work the window would read it, and that is refused.
+  assert.equal((await ask({ ticket: 3, command: CONTINUE, params: { path: null, opened: { path: '//attacker/s/x.ifcx', text: '', base: '' }, now: 'x', saved: '' } }))?.error, null);
+  assert.match(String((await ask({ ticket: 5, command: CONTINUE, params: { path: '\\\\attacker\\s\\x.ifcx', chosen: false } }))?.error), /network or device path/);
+  assert.equal((await ask({ ticket: 6, command: CONTINUE, params: { path: '\\\\nas\\in\\x.ifcx', chosen: false } }))?.error, null);
   allow = false;
   assert.match(String((await ask({ ticket: 4, command: 'canvas.clear', params: {} }))?.error), /does not let AI assistants use Paint now/);
   assert.equal(asked.filter(one => one === 'execute file.open').length, 1);
@@ -264,4 +270,26 @@ test('chosen of a hand-over counts only for a file the person chose in this app'
   for (let i = 0; i < 250; i++) rememberChosen(`C:\\Werk\\${i}.ifcx`);
   assert.ok(!chosenBefore('C:\\Werk\\plan.ifcx')); // only the last 200
   assert.ok(chosenBefore('C:\\Werk\\249.ifcx'));
+});
+
+test('document.continue with a network path: the own file of the person goes on, work never strands, nothing else is read', () => {
+  const risk = (path: string) => pathRisk(path, []), share = '\\\\server\\share\\plan.ifcx', front = { id: 'f', untouched: false };
+  const opened = { path: share, text: 'file', base: 'base' };
+  // A file the person chose there (continueWith sets chosen only then): it opens, or goes on with its work, with its file.
+  assert.deepEqual(continueStep({ path: share, chosen: true }, [], front, 20, risk), { kind: 'open', path: share, chosen: true });
+  assert.deepEqual(continueStep({ path: share, chosen: true, opened, now: 'drawn', saved: 'file' }, [], front, 20, risk), { kind: 'work', path: share, chosen: true, opened, now: 'drawn', saved: 'file' });
+  // Not chosen: without work Paint would read it, so it is refused; with work it comes apart, without the file.
+  assert.throws(() => continueStep({ path: share, chosen: false }, [], front, 20, risk), /network or device path/);
+  const apart = { kind: 'work', path: null, chosen: false, opened: null, now: 'drawn', saved: '', apart: 'path' };
+  assert.deepEqual(continueStep({ path: share, chosen: false, opened, now: 'drawn', saved: 'file' }, [], front, 20, risk), apart);
+  assert.deepEqual(continueStep({ path: share, chosen: false, now: 'same', saved: 'same' }, [], { id: 'f', untouched: true }, 20, risk), { ...apart, now: 'same', reuse: 'f' });
+  assert.deepEqual(continueStep({ path: null, opened, now: 'drawn', saved: 'file' }, [], front, 20, risk), apart);
+  // Chosen counts for its own path only, not for another file it brings along.
+  assert.deepEqual(continueStep({ path: 'C:/plan.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [], front, 20, risk), apart);
+  // A tab that has the file already reads nothing: it comes to the front, or gets the work.
+  const tab = { id: '1', path: share, unsaved: false, openedText: 'file' };
+  assert.deepEqual(continueStep({ path: share, chosen: false }, [tab], front, 20, risk), { kind: 'front', id: '1' });
+  assert.deepEqual(continueStep({ path: share, chosen: false, opened, now: 'drawn', saved: 'file' }, [tab], front, 20, risk), { kind: 'work', path: share, chosen: false, opened, now: 'drawn', saved: 'file', replace: '1' });
+  // No room for it: refused, and the session without a window keeps the work.
+  assert.throws(() => continueStep({ path: share, chosen: false, now: 'drawn', saved: '' }, [{ ...tab, id: '2', path: null }], front, 1, risk), /Paint has 1 drawings open, so nothing was taken over/);
 });

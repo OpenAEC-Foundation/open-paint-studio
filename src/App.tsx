@@ -1290,7 +1290,7 @@ export default function App() {
   const [agentDoing, setAgentDoing] = useState<string | null>(null), [agentShown, setAgentShown] = useState<string | null>(null), agentAtWork = useRef(false);
   useEffect(() => { if (agentDoing || !agentShown) return; const timer = setTimeout(() => setAgentShown(null), 3000); return () => clearTimeout(timer); }, [agentDoing, agentShown]);
   /** Goes on with the document of an assistant that worked without a window, or opens the file it had (document.continue). */
-  async function continueWith(given: Continue) {
+  async function continueWith(given: Continue, risk: (path: string) => string | null) {
     await readyForAssistant();
     // `chosen` counts only for a file the person chose in this app; any other is read as an assistant's.
     const kept = { ...given, chosen: given.chosen === true && !!given.path && chosenBefore(given.path) };
@@ -1298,7 +1298,7 @@ export default function App() {
     const tabs = allTabs().map(tab => ({ id: tab.id, path: tab.opened?.path || null, openedText: tab.opened?.text ?? null, unsaved: isUnsaved(tab) || (tab.id === front && typing) || fills.current.jobs.some(job => job.id === tab.id) }));
     const work = typeof kept.now === 'string' && kept.now !== '' && kept.now !== kept.saved;
     let step;
-    try { step = continueStep(kept, tabs, { id: front, untouched: untouched() }, maxTabs); }
+    try { step = continueStep(kept, tabs, { id: front, untouched: untouched() }, maxTabs, risk); }
     catch (error) {
       // Work never gets lost without a word: the session without a window keeps it, and the person hears it.
       if (work) setLasting(t('aiWorkKept'));
@@ -1316,7 +1316,7 @@ export default function App() {
     try { asAgent(() => openTab(drawing, { opened, chosen: step.chosen, ...(step.saved === step.now && { savedDoc: drawing }) }, step.reuse !== undefined)); }
     catch (error) { if (step.apart) setLasting(t('aiWorkKept')); inEnglish(error); }
     agentTabs.current.add(live.current.tabId);
-    if (step.apart) setLasting(`${t('aiWorkApart')} ${drawing.name}`);
+    if (step.apart) setLasting(`${t(step.apart === 'path' ? 'aiWorkApartPath' : 'aiWorkApart')} ${drawing.name}`);
   }
   const agentWindow = useRef<AgentWindow>(null!);
   agentWindow.current = {
