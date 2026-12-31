@@ -1,0 +1,26 @@
+# What a person does that gives no command, with the reason: only what is about the screen itself, or "not yet: …".
+# App.tsx
+src/App.tsx: e => void pickFile(e.target.files?.[0]) # the file picked in Paint's own open window: file.open without a path opens that window
+src/App.tsx: ()=>void exportPng() # gives file.export through Paint's own export dialog; file.export via the session is for assistants
+src/App.tsx: ()=>void exportAs('jpeg') # gives file.export through Paint's own export dialog; file.export via the session is for assistants
+src/App.tsx: ()=>void exportAs('webp') # gives file.export through Paint's own export dialog; file.export via the session is for assistants
+src/App.tsx: ()=>void exportAs('svg') # gives file.export through Paint's own export dialog; file.export via the session is for assistants
+src/App.tsx: ()=>void exportAs('ifcx') # gives file.export through Paint's own export dialog; file.export via the session is for assistants
+src/App.tsx: ()=>void exportAs('ifcxb') # gives file.export through Paint's own export dialog; file.export via the session is for assistants
+src/App.tsx: ()=>void insertLogo() # not yet: the logo of the house style needs a command of its own
+src/App.tsx: () => token ? void apiAction('push') : setModal('api') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own
+src/App.tsx: event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); } # closes the File panel once one of its buttons is used
+src/App.tsx: ()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);} # opens Paint's own window for .ifcx projects; file.open without a path opens the one for every file
+src/App.tsx: () => { void exportPng(); setFileOpen(false); } # gives file.export through Paint's own export dialog; file.export via the session is for assistants
+src/App.tsx: ()=>void showFormats() # shows which formats Paint opens
+src/App.tsx: e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void applyText();}} # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)
+src/App.tsx: () => void applyText() # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)
+src/App.tsx: () => selectFromList(doc.operations.length - 1 - i) # not yet: picking an object in the layer list needs a command such as selection.object
+src/App.tsx: () => { setToast(''); toastAction.run(); } # the button in a message, such as Open again or Save as: the message says what it does
+src/App.tsx: () => answer(false) # answers the question in Paint's own window
+src/App.tsx: () => answer(true) # answers the question in Paint's own window
+src/App.tsx: () => { if (docsHost) void pickDocsFile(docsHost, item.id); } # not yet: opens a file from Docs in the SuperCloud; file.open takes a path
+src/App.tsx: () => void openChosen() # the second step of Paint's open window for .ifcx (file.open)
+src/App.tsx: () => void apiAction('list') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own
+src/App.tsx: () => void apiAction('push') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own
+src/App.tsx: () => void apiAction('pull') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own
