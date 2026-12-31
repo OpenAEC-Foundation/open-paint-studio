@@ -469,6 +469,31 @@ test('no drawing is ever in two windows', async ({ page, context }) => {
   expect(new Set(lists).size).toBe(lists.length);
 });
 
+test('a window that starts while another one saves does not take its drawings', async ({ page, context }) => {
+  // Only the locks and the drafts of the other window matter, so a page without Paint plays it.
+  await page.goto('/'); await saved(page); await page.route('**/other-window', route => route.fulfill({ contentType: 'text/html', body: '' })); await page.goto('/other-window');
+  const list = (id: string) => ({ ids: [id], active: id, saved: {} });
+  await stored(page, { 'tab-1': sketch('line', 'Een'), 'current': sketch('line', 'Twee'), 'tabs-draft-a': list('tab-1'), 'tabs-draft-b': list('current') }, ['tabs-current', 'saved-at-current']);
+  // Window a is open, and has taken over the drawing of window b, which was closed.
+  await page.evaluate(() => { for (const id of ['draft-a', 'draft-b']) void navigator.locks.request(`paint-draft-${id}`, () => new Promise(() => {})); });
+  const second = await context.newPage();
+  // It writes that in its list at the very moment the second window has read the old one.
+  await second.addInitScript(() => {
+    const get = IDBObjectStore.prototype.get, moment = window as { moved?: boolean };
+    IDBObjectStore.prototype.get = function (key) {
+      const request = get.call(this, key);
+      if (key === 'tabs-draft-a' && !moment.moved) {
+        moment.moved = true; const drafts = this.transaction.db.transaction('drafts', 'readwrite').objectStore('drafts');
+        drafts.put({ ids: ['tab-1', 'current'], active: 'tab-1', saved: {} }, 'tabs-draft-a'); drafts.delete('tabs-draft-b');
+      }
+      return request;
+    };
+  });
+  await second.goto('/'); await saved(second);
+  expect(await second.evaluate(() => (window as { moved?: boolean }).moved)).toBe(true);
+  await expect(tabs(second)).toHaveCount(1); await expect(tabs(second)).not.toContainText('Twee'); await expect(items(second)).toHaveCount(0);
+});
+
 test('a save that failed is not repeated over newer work', async ({ page }) => {
   await page.addInitScript(() => { const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (value, key) { const request = put.call(this, value, key), slow = window as { once?: boolean }; if (slow.once && String(key) === 'current') { slow.once = false; const { transaction } = this, until = performance.now() + 300; (transaction as { commit?: unknown }).commit = () => {}; const wait = () => { if (performance.now() > until) transaction.abort(); else this.count().onsuccess = wait; }; wait(); } return request; }; });
   await page.goto('/'); await saved(page); await tool(page, 'Rechthoek'); await drag(page, [100, 100], [200, 200]); await saved(page); await page.waitForTimeout(600);

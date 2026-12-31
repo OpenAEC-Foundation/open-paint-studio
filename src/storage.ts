@@ -80,9 +80,14 @@ async function oneByOne(): Promise<Restored> {
 async function restore(): Promise<Restored> {
   const db = draftDb = await openDrafts();
   const read = <T>(key: string) => transaction<T>(db, 'readonly', store => store.get(key));
+  // All in one transaction: another window may save in between, and a drawing that just moved to its list would be in no list here.
   const look = async () => {
-    const keys = (await transaction(db, 'readonly', store => store.getAllKeys()) ?? []).map(String), lists: Record<string, OpenTabs> = {};
-    for (const key of keys) if (key.startsWith('tabs-')) { const list = await read<OpenTabs>(key); if (list) lists[key.slice(5)] = list; }
+    const lists: Record<string, OpenTabs> = {};
+    const keys = (await transaction(db, 'readonly', store => {
+      const all = store.getAllKeys();
+      all.onsuccess = () => { for (const key of all.result.map(String)) if (key.startsWith('tabs-')) { const list = store.get(key); list.onsuccess = () => { if (list.result) lists[key.slice(5)] = list.result; }; } };
+      return all;
+    }) ?? []).map(String);
     return { keys, lists, listed: new Set(Object.values(lists).flatMap(list => list.ids)) };
   };
   let { keys, lists, listed } = await look();
