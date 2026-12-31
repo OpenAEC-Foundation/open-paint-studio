@@ -28,17 +28,26 @@ fn open(root: &Path, path: &Path, allowed: impl Fn(&Path) -> bool) -> Result<Ins
     open_folder(root, dir)
 }
 
+/// The address of an environment, or None when `host` is not a plain name: labels of letters, digits and `-` with dots
+/// between them. It also becomes the name of a folder, so nothing that could be a path (`..`, a slash of either kind) or
+/// another address. This computer itself, with a port, only for a cloud that runs without https too (development, tests).
+fn address(config: &Config, host: &str, token: String) -> Option<Source> {
+    let plain = |name: &str| name.len() <= 253 && name.split('.').all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    let (name, port) = host.split_once(':').map_or((host, None), |(name, port)| (name, Some(port)));
+    if matches!(name, "localhost" | "127.0.0.1") {
+        let fine = config.cloud.starts_with("http://") && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n.to_string() == p));
+        return fine.then(|| Source::new(&format!("http://{host}"), token));
+    }
+    (port.is_none() && plain(name)).then(|| Source::for_environment(host, &config.cloud, token))
+}
+
 /// The environment `host` with the token of the user. Only one of their own environments, as the token itself names them:
 /// the web view gives the name, and may not send the token anywhere else. A token of an https cloud never goes over http.
 fn source(config: &Config, store: &dyn Store, host: &str) -> Result<Source, String> {
     let token = access_token(config, store)?;
     let account = account_of(config, Some(&Tokens { access_token: token.clone(), refresh_token: None, expires_at: 0 }));
-    let source = Source::for_environment(host, &config.cloud, token);
-    let safe = source.base.starts_with("https://") || config.cloud.starts_with("http://");
-    if !safe || !account.environments.iter().any(|e| e.host == host) {
-        return Err("not_your_environment".into());
-    }
-    Ok(source)
+    let yours = account.environments.iter().any(|e| e.host == host);
+    address(config, host, token).filter(|_| yours).ok_or_else(|| "not_your_environment".into())
 }
 
 /// The main logo of the chosen house style as a data URL: the webview cannot read the folder itself.
@@ -222,7 +231,7 @@ pub(crate) mod tests {
     type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
     /// A small web server: `answer` gives the status, a header line and the body for a path and its Authorization header.
-    fn server(answer: impl Fn(&str, Option<&str>) -> Answer + Send + 'static) -> (String, Seen) {
+    pub(crate) fn server(answer: impl Fn(&str, Option<&str>) -> Answer + Send + 'static) -> (String, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Seen::default();
@@ -232,7 +241,14 @@ pub(crate) mod tests {
                 let mut stream = stream.unwrap();
                 let mut request = String::new();
                 let mut buf = [0u8; 4096];
-                while !request.contains("\r\n\r\n") {
+                // The body too: closing a connection with something unread resets it, and the answer may be lost.
+                let complete = |request: &str| {
+                    request.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n| n.trim().parse().ok()));
+                        body.len() >= length.unwrap_or(0)
+                    })
+                };
+                while !complete(&request) {
                     let n = stream.read(&mut buf).unwrap_or(0);
                     if n == 0 {
                         break;
@@ -278,11 +294,13 @@ pub(crate) mod tests {
                 (404, String::new(), b"{}".to_vec())
             }
         });
-        *token.lock().unwrap() = jwt(&[base.as_str()]);
+        // As the claim names it: a host, without http://.
+        let host = base[7..].to_string();
+        *token.lock().unwrap() = jwt(&[host.as_str()]);
         let store = MemoryStore::default();
         keep(&store, &token.lock().unwrap());
         // The cloud itself is not there: the token is still good, so nothing asks it.
-        (Config { cloud: "http://127.0.0.1:9".into(), client_id: "tools".into(), port: 0 }, store, base, seen, token)
+        (Config { cloud: "http://127.0.0.1:9".into(), client_id: "tools".into(), port: 0 }, store, host, seen, token)
     }
 
     fn keep(store: &MemoryStore, token: &str) {
@@ -341,7 +359,7 @@ pub(crate) mod tests {
     fn the_token_only_goes_to_an_environment_of_the_user() {
         let (elsewhere, strangers) = server(|_, _| (200, String::new(), Vec::new()));
         let (mut config, store, host, seen, _) = environment(&elsewhere);
-        for other in [elsewhere.as_str(), "voorbeeld", "evil.example", "", &format!("{host}/"), &host[7..]] {
+        for other in [elsewhere.as_str(), "voorbeeld", "evil.example", "", &format!("{host}/"), &format!("http://{host}")] {
             assert_eq!(source(&config, &store, other).unwrap_err(), "not_your_environment", "{other}");
         }
         // A short name lives under the cloud; a full one stays as it is.
@@ -351,5 +369,33 @@ pub(crate) mod tests {
         assert_eq!(source(&config, &store, "bouw.example").unwrap().base, "https://bouw.example");
         assert_eq!(source(&config, &store, "http://bouw.example").unwrap_err(), "not_your_environment");
         assert!(strangers.lock().unwrap().is_empty() && seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_environment_is_a_plain_host_name() {
+        let root = std::env::temp_dir().join("huisstijl");
+        let store = MemoryStore::default();
+        for (cloud, dev) in [("https://cloud.example", false), ("http://localhost:8000", true)] {
+            let config = Config { cloud: cloud.into(), client_id: "tools".into(), port: 0 };
+            // Also when the token itself names it.
+            let ask = |host: &str| {
+                keep(&store, &jwt(&[host]));
+                source(&config, &store, host)
+            };
+            for wrong in [
+                "", ".", "..", "a..b", ".example", "bouw.example.", r"a\..\..\x.y", r"..\x", "a/../../x.y", "a/b", r"C:\x", "C:x", "bouw.example:443", "bouw:8000", "bouw.example@evil.example",
+                "bouw.example?x", "bouw.example#x", "bouw example", "bouw.example\n", "%2e%2e", "b\u{f6}uw.example", "http://bouw.example", "https://bouw.example", "[::1]", "localhost:", "localhost:x", "localhost:80/x", "localhost:99999", "127.0.0.1:80:80",
+            ] {
+                assert_eq!(ask(wrong).unwrap_err(), "not_your_environment", "{wrong}");
+            }
+            for good in ["voorbeeld", "3bm", "bouw-noord.example"] {
+                let host = ask(good).unwrap().host();
+                assert_eq!(root.join(&host).parent(), Some(root.as_path()), "{host}");
+                assert_eq!(root.join(&host).components().count(), root.components().count() + 1, "{host}");
+            }
+            for loopback in ["localhost:8001", "127.0.0.1:8001", "localhost"] {
+                assert_eq!(ask(loopback).map(|s| s.base).ok(), dev.then(|| format!("http://{loopback}")), "{loopback}");
+            }
+        }
     }
 }
