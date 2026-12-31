@@ -3,14 +3,14 @@
  *
  * The site sends a tool call through its bridge to `run(name, args)` in the frame of the app. The tools work on the
  * document of the editor through `PaintHost` (App.tsx): every change is one undo step, like an edit by hand. The image
- * commands are the ones of the ribbon. What they do to the drawing is the module of #22 (src/module/module.ts), one implementation
+ * commands are the ones of the ribbon. What they do to the drawing is the module of #22 (src/module/commands.ts), one implementation
  * for every way in; its English refusals become the codes of these tools. No network, no popups, no messages to other windows.
  * A refusal is an Error with a short code; a value is plain JSON.
  */
 import { z } from 'zod';
 import { colorSchema, documentSchema, newDocument, type Operation, type PaintDocument } from '../shared/document.js';
 import type { Render } from './documentCommands.js';
-import { apply, checkParams, MAX_CAPTURE_CHARS, type Params, type Result } from './module/module.js';
+import { apply, checkParams, MAX_CAPTURE_CHARS, type Params, type Result } from './module/commands.js';
 
 export interface PaintHost {
   document(): PaintDocument;
@@ -184,7 +184,7 @@ function toShape(input: z.infer<typeof shape>): Params {
 }
 
 export function createSiteAppTools(host: PaintHost): SiteAppTools {
-  /** A command of the module (src/module/module.ts) on the drawing of the editor, with the style of its tool. */
+  /** A command of the module (src/module/commands.ts) on the drawing of the editor, with the style of its tool. */
   const command = async (id: string, params: Params, codes: Codes = []): Promise<Result> => {
     const dutch = (error: unknown) => { for (const [pattern, say] of [...codes, ...always]) { const found = pattern.exec(message(error)); if (found) return new Error(say(found)); } };
     try { checkParams(id, params); } catch (error) { throw dutch(error) ?? new Error(`ongeldige_argumenten: ${message(error)}`); }
