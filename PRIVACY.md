@@ -25,18 +25,30 @@ see [The SuperCloud workplace](#the-supercloud-workplace).
 
 ## The desktop app
 
-### No account, no telemetry
+### No telemetry, and an account only if you want one
 
-The desktop app has no account and no sign-in. It collects no usage
+The desktop app works completely without an account. You can sign in with an
+OpenAEC account for one thing: fetching the house style of your company (its
+logo and colours) from a SuperCloud environment. Signing in starts only when
+you click **Sign in** in the House style window. The sign-in is shared with the
+other OpenAEC tools: if you are signed in, also through another tool, opening
+that window already asks your environment for its trade names. A folder with the
+house style works without an account. Your drawings are never sent along.
+
+The app collects no usage
 statistics, no crash reports and no identifiers, and sends nothing in the
 background. It does not check for updates and makes no calls to an AI
 service. There is no analytics or error-reporting library among its
 dependencies. The fonts are bundled, so nothing is loaded from a font
-service.
+service. This is the same in managed mode (`OPENAEC_BEHEERD=1`, see the
+[README](README.md#openaec-linux-and-managed-mode)), where a later version that
+does check for updates has to leave that out.
 
 The technical guarantee is the content security policy of the app window, in
 `src-tauri/tauri.conf.json`. The page may only connect to itself, to the
-app's internal channel, and may only load fonts from the app itself:
+app's internal channel, and may only load fonts from the app itself. Signing in and fetching the
+house style are done by the native part of the app, outside the page; the page
+gets your name, e-mail address and environments, never a token:
 
 ```text
 connect-src 'self' ipc: http://ipc.localhost
@@ -51,6 +63,9 @@ The app only connects to the internet in these cases:
 | --- | --- | --- |
 | Installing on Windows, only when Microsoft Edge WebView2 is missing | Microsoft's WebView2 download | the installer contains Microsoft's WebView2 bootstrapper (`webviewInstallMode`: `embedBootstrapper`), which downloads and installs the WebView2 runtime. Microsoft's privacy statement applies to it |
 | You click the OpenAEC-Blueprint link at the bottom of Settings | `github.com` | an ordinary request for that page, only when you click it; nothing from the app |
+| You click **Sign in** in the House style window | `cloud.open-aec.eu`, the OpenAEC cloud | your own browser opens its sign-in page (OpenID Connect with PKCE); your password is typed there and never reaches Paint. The browser comes back to `localhost:8765` on your own computer, and Paint exchanges the code it brings for your tokens |
+| You are signed in and open the House style window, or click **Fetch** | the SuperCloud environment you choose, one of your own, such as `<name>.cloud.open-aec.eu` | your access token and the trade name you choose; the answer is the house style with its logos, fonts and stationery. The token goes only to that environment. When it has run out (after about 15 minutes), Paint first asks `cloud.open-aec.eu` for a new one |
+| You click **Sign out** | `cloud.open-aec.eu` | a request to withdraw your sign-in |
 
 The app window itself (WebView2 on Windows, WebKit on macOS and Linux) is a
 component of your operating system, maintained by its vendor under the
@@ -99,6 +114,8 @@ An `.ifcx` file from another tool keeps that tool's header.
 | A draft of every open tab: the drawing with its images and, for a drawing from an `.ifcx` file, that file's path, name and text | IndexedDB database `openaec-paint` | to restore your work after a crash or restart |
 | Theme and language | `localStorage` keys `paint-theme` and `paint-language` | to start with your settings |
 | What assistants may do (`agents.json`); while the app or `paint-cli` runs, its port and token (`agent-connection-*.json`, `agent-control-*.token`), and which file was in front (`agent-document-*.json`, kept for a week) | the settings folder `%APPDATA%\OpenAEC\paint` (Windows), `~/Library/Application Support/OpenAEC/paint` (macOS), `~/.config/openaec/paint` (Linux) | to let `paint-cli` find the open app, and go on in the same file when the app closes |
+| Your sign-in, only when you sign in: the tokens, which also hold your name, e-mail address and environments | the credential store of your system (Windows Credential Manager, macOS Keychain, Secret Service on Linux), service `eu.openaec.account` | to stay signed in, in every OpenAEC tool on this computer. Tokens that are too long for the Windows Credential Manager (an account with many environments) stay in the memory of Paint only, until you close it |
+| The house style you fetched, with the company details your role may see (for an administrator possibly the Chamber of Commerce number and IBAN), and which house style is chosen (`actief.json`) | `%LOCALAPPDATA%\OpenAEC\huisstijl`, `~/Library/Caches/OpenAEC/huisstijl` or `~/.cache/openaec/huisstijl` | to use it without internet, in every OpenAEC tool on this computer |
 
 The first two live in the data folder of the app window, under the app identifier
 `org.openaec.paint-studio`:
@@ -111,24 +128,36 @@ The first two live in the data folder of the app window, under the app identifie
 - **macOS:** the app data that macOS keeps for the system webview of the app
   with identifier `org.openaec.paint-studio`.
 
+The Snap may not use the credential store until you allow it yourself, with
+`sudo snap connect open-paint-studio:password-manager-service`. Without that
+you cannot sign in there; a folder with the house style works.
+
 To delete it:
 
 - closing a tab deletes its draft;
 - the Windows uninstaller offers a **Delete the application data** checkbox
   (not ticked by default; a silent uninstall, such as `winget uninstall`, keeps
   the data);
-- or delete the folder above yourself.
+- or delete the folder above yourself;
+- **Sign out** in the House style window removes the tokens. It applies to every
+  OpenAEC tool on this computer: the sign-in they share goes too, also when
+  another tool signed in with another account;
+- the house style folder is shared with the other OpenAEC tools and stays when
+  you uninstall Paint; delete it yourself if you no longer want it.
 
-None of this is sent to us or anyone else. We hold no data about you, so
-there is nothing to request, correct or delete at our side.
+Apart from what the table of network connections says, none of this is sent to
+us or anyone else. Paint keeps no data about you at our side. The OpenAEC
+account itself is part of the SuperCloud, see below.
 
 ## The SuperCloud workplace
 
 This section is only about the separate SuperCloud web build. The Docs
 connection and the assistant work only there. The desktop app contains the
 same editor code, but it does not install the assistant entry point, has no
-SuperCloud host to talk to, cannot open or save Docs files, and makes no
-connection to the SuperCloud.
+SuperCloud host to talk to and cannot open or save Docs files. Its only
+connections to the SuperCloud are signing in and fetching the house style, as
+described [above](#network-connections). The SuperCloud web build does neither:
+it always uses the OpenAEC style.
 
 In the SuperCloud, Paint runs inside the workplace page of your SuperCloud
 environment, in a sandboxed frame. Apart from loading its own files from the
@@ -196,8 +225,10 @@ about data in a SuperCloud environment go to the customer that owns it.
 - Build the app from this repository; the release workflow builds the
   installers from the same source.
 - Watch the network traffic of the app with a firewall or a proxy: without
-  clicking the link above, Paint itself makes no connection. The WebView2 or
-  WebKit runtime may contact its own vendor (for example for its updates);
+  clicking the link above, and as long as you are not signed in with an OpenAEC
+  account in Paint or another OpenAEC tool, Paint itself makes no connection.
+  When you are signed in, it only does so from the House style window. The
+  WebView2 or WebKit runtime may contact its own vendor (for example for its updates);
   Paint does not control that.
 
 ## Contact

@@ -1,9 +1,11 @@
 // The house style of the company (issue #23). The desktop app reads it with the Tauri commands of the crate
-// openaec-huisstijl: a folder with brand.yaml, the same choice for every OpenAEC tool on this computer. Without one,
-// and in the browser or the SuperCloud workplace, everything stays in the OpenAEC style.
+// openaec-huisstijl: a folder with brand.yaml, or a trade name of a SuperCloud environment fetched with the OpenAEC account
+// (account.ts), the same choice for every OpenAEC tool on this computer. Without one, and in the browser or the SuperCloud
+// workplace, everything stays in the OpenAEC style, and nothing is asked of a server.
 import { operationSchema, type Operation } from '../shared/document';
 import { newId } from './openaec-kit/ids';
 import { isPlatformBuild } from './supercloud/platform';
+import type { Label } from './labels';
 
 export interface HuisstijlColor { key: string; hex: string; description?: string | null }
 export interface HuisstijlSummary {
@@ -25,6 +27,8 @@ export interface HuisstijlSummary {
   skipped: string[];
 }
 export interface Installed { dir: string; summary: HuisstijlSummary }
+/** A trade name in Beheer of an environment. */
+export interface TradeName { naam: string; standaard?: boolean; actief?: boolean; bedrijf?: string | null }
 /** What the app uses: the colours to offer, the logo to insert, and where it came from. */
 export interface HouseStyle {
   origin: 'openaec' | 'cloud' | 'map'; name: string; colors: string[]; logo: string | null; warnings: string[];
@@ -34,6 +38,8 @@ export interface HouseStyle {
   tradeName?: string; host?: string;
   /** The logo file on disk: when it stays the same, the logo is not read again. */
   logoFile?: string;
+  /** When the house style was changed in Beheer: fetched again, its logo may be another one under the same name. */
+  updated?: string;
 }
 
 /** The colours of the app itself, the same as in App.tsx. */
@@ -63,14 +69,16 @@ export function houseStyleOf(installed: Installed | null, logo: string | null): 
     const hex = text(color.c.hex).toLowerCase();
     if (/^#[0-9a-f]{6}$/.test(hex)) seen.add(hex);
   }
-  const dir = displayPath(text(installed.dir)), tradeName = text(summary.tradeName), host = text(summary.host), logoFile = text(summary.logo);
+  const dir = displayPath(text(installed.dir)), tradeName = text(summary.tradeName), host = text(summary.host), logoFile = text(summary.logo), updated = text(summary.updated);
+  const texts = (list: unknown) => (Array.isArray(list) ? list : []).filter((w): w is string => typeof w === 'string' && !!w.trim());
   return {
     origin: summary.origin === 'cloud' ? 'cloud' : 'map',
     name: tradeName || text(summary.brand) || dir.split(/[/\\]/).filter(Boolean).pop() || 'OpenAEC',
     colors: [...seen].slice(0, maxColors),
     logo: typeof logo === 'string' && logo.startsWith('data:image/') ? logo : null,
-    warnings: (Array.isArray(summary.warnings) ? summary.warnings : []).filter((w): w is string => typeof w === 'string' && !!w.trim()),
-    ...dir ? { dir } : {}, ...tradeName ? { tradeName } : {}, ...host ? { host } : {}, ...logoFile ? { logoFile } : {},
+    // A file that could not be fetched is worth knowing too: the rest of the house style still works.
+    warnings: [...new Set([...texts(summary.warnings), ...texts(summary.skipped)])],
+    ...dir ? { dir } : {}, ...tradeName ? { tradeName } : {}, ...host ? { host } : {}, ...logoFile ? { logoFile } : {}, ...updated ? { updated } : {},
   };
 }
 
@@ -87,6 +95,19 @@ export function logoOperation(png: { data: string; width: number; height: number
   const scale = Math.min(fraction * width / pw, (width - 2 * gap) / pw, (height - 2 * gap) / ph);
   const x = width - gap - pw * scale, y = height - gap - ph * scale;
   return operationSchema.parse({ type: 'image', id: newId(), data: png.data, sourceSize: { width: pw, height: ph }, transform: [scale, 0, 0, scale, x, y] });
+}
+
+/** How much of the logo is left in a watermark: the drawing below it stays readable. */
+export const WATERMARK_OPACITY = 0.18;
+/**
+ * The logo as a watermark: one image object like any other, large and in the middle. An image object has no opacity of its
+ * own, so the PNG comes in already see-through (rasteriseLogo).
+ */
+export function watermarkOperation(png: { data: string; width: number; height: number }, doc: { width: number; height: number }, fraction = 0.6): Operation {
+  const width = Math.max(1, doc.width), height = Math.max(1, doc.height);
+  const fit = Math.min(1, 4096 / png.width, 4096 / png.height), pw = Math.max(1, Math.round(png.width * fit)), ph = Math.max(1, Math.round(png.height * fit));
+  const scale = Math.min(fraction * width / pw, fraction * height / ph);
+  return operationSchema.parse({ type: 'image', id: newId(), data: png.data, sourceSize: { width: pw, height: ph }, transform: [scale, 0, 0, scale, (width - pw * scale) / 2, (height - ph * scale) / 2] });
 }
 
 const units: Record<string, number> = { '': 1, px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 };
@@ -113,8 +134,8 @@ export function svgShape(dataUrl: string): { width: number; height: number } | n
   return null;
 }
 
-/** A logo (PNG, SVG or JPEG) as a PNG of at most `max` pixels each way, as an image object needs. Only in the browser. */
-export async function rasteriseLogo(dataUrl: string, max = 1024): Promise<{ data: string; width: number; height: number }> {
+/** A logo (PNG, SVG or JPEG) as a PNG of at most `max` pixels each way, as an image object needs; see-through with an `opacity`. Only in the browser. */
+export async function rasteriseLogo(dataUrl: string, max = 1024, opacity = 1): Promise<{ data: string; width: number; height: number }> {
   const image = new Image();
   image.decoding = 'async';
   await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = () => reject(new Error('logo')); image.src = dataUrl; });
@@ -129,13 +150,14 @@ export async function rasteriseLogo(dataUrl: string, max = 1024): Promise<{ data
   canvas.width = width; canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('canvas');
+  ctx.globalAlpha = opacity;
   ctx.drawImage(image, 0, 0, width, height);
   return { data: canvas.toDataURL('image/png'), width, height };
 }
 
 /** Only the desktop app has the house style of this computer; not the browser and not the SuperCloud workplace. */
-const hasHouseStyle = () => !isPlatformBuild && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+export const onDesktop = () => !isPlatformBuild && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(command, args);
 }
@@ -147,31 +169,49 @@ const withLogo = async (installed: Installed | null) => houseStyleOf(installed, 
  * time the window comes back then costs one small call.
  */
 export async function loadHouseStyle(now?: HouseStyle): Promise<HouseStyle> {
-  if (!hasHouseStyle()) return OPENAEC_HOUSE_STYLE;
+  if (!onDesktop()) return OPENAEC_HOUSE_STYLE;
   try {
     const installed = await call<Installed | null>('huisstijl_status');
     if (installed && now && now.origin !== 'openaec') {
       const next = houseStyleOf(installed, now.logo);
-      if (next.dir === now.dir && next.logoFile === now.logoFile && (next.logo || !next.logoFile)) return next;
+      if (next.dir === now.dir && next.logoFile === now.logoFile && next.updated === now.updated && (next.logo || !next.logoFile)) return next;
     }
     return await withLogo(installed);
   } catch { return OPENAEC_HOUSE_STYLE; }
 }
 /** Lets the user choose a folder with brand.yaml; null when they did not. Throws the error of the Rust side. */
 export async function chooseHouseStyleFolder(): Promise<HouseStyle | null> {
-  if (!hasHouseStyle()) return null;
+  if (!onDesktop()) return null;
   const { open } = await import('@tauri-apps/plugin-dialog');
   const path = await open({ directory: true, multiple: false });
   if (typeof path !== 'string' || !path) return null;
   return withLogo(await call<Installed>('huisstijl_open_folder', { path }));
 }
+/** The trade names of an environment of the signed-in user. Throws the error of the Rust side. */
+export async function loadTradeNames(host: string): Promise<TradeName[]> {
+  if (!onDesktop()) return [];
+  const names = await call<unknown>('huisstijl_trade_names', { host });
+  return (Array.isArray(names) ? names : []).filter((n): n is TradeName => !!n && !!text((n as TradeName).naam));
+}
+/** The trade name to show first: the one that is chosen now, else the default of the environment, else the first one. */
+export function firstTradeName(names: TradeName[], now?: string): string {
+  return (names.find(n => n.naam === now) ?? names.find(n => n.standaard) ?? names[0])?.naam ?? '';
+}
+/** Fetches the house style of a trade name (the default one without a name) for every OpenAEC tool on this computer. */
+export async function fetchHouseStyle(host: string, tradeName: string): Promise<HouseStyle> {
+  return onDesktop() ? withLogo(await call<Installed>('huisstijl_fetch', { host, tradeName: tradeName || null })) : OPENAEC_HOUSE_STYLE;
+}
 /** Back to the OpenAEC style, for every OpenAEC tool on this computer; the folder itself stays. */
 export async function clearHouseStyle(): Promise<HouseStyle> {
-  if (hasHouseStyle()) await call('huisstijl_clear');
+  if (onDesktop()) await call('huisstijl_clear');
   return OPENAEC_HOUSE_STYLE;
 }
-/** The label for an error of the Rust side: a folder without a readable brand.yaml, or anything else. */
-export function huisstijlErrorLabel(e: unknown): 'huisstijlErrorFolder' | 'huisstijlErrorGeneric' {
+const fetchErrors: Record<string, Label> = {
+  signed_out: 'huisstijlErrorSignedOut', unauthorized: 'huisstijlErrorUnauthorized', forbidden: 'huisstijlErrorForbidden', not_your_environment: 'huisstijlErrorForbidden', not_found: 'huisstijlErrorNotFound', offline: 'huisstijlErrorOffline', credential_store: 'accountErrorStore', failed: 'huisstijlErrorFetch',
+};
+/** The label for an error of the Rust side: why fetching failed, a folder without a readable brand.yaml, or anything else. */
+export function huisstijlErrorLabel(e: unknown): Label {
+  if (typeof e === 'string' && Object.hasOwn(fetchErrors, e)) return fetchErrors[e];
   const message = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
   return /brand\.yaml/i.test(message) ? 'huisstijlErrorFolder' : 'huisstijlErrorGeneric';
 }

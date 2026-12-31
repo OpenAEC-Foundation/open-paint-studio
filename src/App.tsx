@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, type PointerEvent, type ComponentType, type CSSProperties } from 'react';
-import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, Plug, Upload, ArrowDownToLine, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck, X, ImagePlus } from 'lucide-react';
+import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, Plug, Upload, ArrowDownToLine, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck, X, ImagePlus, Stamp } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import { releaseVersion } from './version';
 import { encodeRasterIfcx, textOfIfcx, readIfcxText, maxBytes as maxIfcxBytes } from '../shared/ifcx';
@@ -28,7 +28,7 @@ import { installSiteAppTools } from './supercloud/appTools';
 import { HOST_PREFERENCES, waitForHost, hostLanguage, hostTheme, type SiteHost } from './supercloud/host';
 import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersion, saveAs as saveAsInDocs, hostErrorMessage, type DocsFile, type DocsFormat, type OpenedDocsFile, type SaveOutcome } from './supercloud/docs';
 import { isPlatformBuild, publicAsset } from './supercloud/platform';
-import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, logoOperation, rasteriseLogo, type HouseStyle } from './huisstijl';
+import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, logoOperation, rasteriseLogo, watermarkOperation, WATERMARK_OPACITY, type HouseStyle } from './huisstijl';
 import HuisstijlDialog from './components/HuisstijlDialog';
 import { apply, type Context, type Params } from './module/commands';
 import { execute, NotNow, onCommand, Told, type About, type By } from './openaec-kit/session';
@@ -931,17 +931,17 @@ export default function App() {
     if(width<1||height<1){fail(new Error('Select a crop region first'));return;}
     imageCommand('image.crop',{x,y,width,height},()=>setTool('brush'));
   }
-  /** The logo of the house style as an image object of its own, bottom right; one step to undo. */
-  async function insertLogo(){
+  /** The logo of the house style as an image object of its own, bottom right or as a watermark; one step to undo. */
+  async function insertLogo(watermark=false){
     const logo=houseStyle.logo;
     if(!logo||live.current.busy)return;
     let png:Awaited<ReturnType<typeof rasteriseLogo>>;
-    try{await prepare();png=await rasteriseLogo(logo);}
+    try{await prepare();png=await (watermark?rasteriseLogo(logo,2048,WATERMARK_OPACITY):rasteriseLogo(logo));}
     catch{notify(t('huisstijlLogoFailed'));return;}
     finally{setBusy(false);}
     try{
       const vector=live.current.doc.retainVectors;
-      await add(logoOperation(png,live.current.doc));
+      await add((watermark?watermarkOperation:logoOperation)(png,live.current.doc));
       if(vector)setTool('select'); // shows it selected, ready to move
     }catch(error){fail(error);}
   }
@@ -1221,6 +1221,7 @@ export default function App() {
           <RibbonMenu icon={ImageIcon} label={t('canvas')}><label>{t('background')}<select aria-label={t('background')} value={doc.background} onChange={e=>void command('canvas.background',{color:e.target.value})}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option>{!['#ffffff','transparent'].includes(doc.background)&&<option value={doc.background}>{doc.background}</option>}</select></label><button disabled={!doc.operations.length} onClick={()=>void clearCanvas()}><Trash2 size={15}/>{t('clear')}</button></RibbonMenu>
         </div>{/* Only with a logo, and only in the desktop app: without a house style the ribbon stays as it was. */isDesktop() && !isPlatformBuild && houseStyle.logo && <div className="image-commands">
           <button title={`${t('insertLogo')}: ${houseStyle.name}`} onClick={()=>void insertLogo()}><ImagePlus size={16}/>{t('insertLogo')}</button>
+          <button title={`${t('watermarkHint')}: ${houseStyle.name}`} onClick={()=>void insertLogo(true)}><Stamp size={16}/>{t('insertWatermark')}</button>
         </div>}</RibbonGroup>
         <RibbonGroup label={t('view')}><div className="view-commands"><button onClick={() => void command('view.fit')}><Scan size={16}/>{t('fit')}</button>
           <RibbonMenu icon={Grid2X2} label={t('view')}><button onClick={()=>void command('view.grid')} aria-pressed={grid}><Grid2X2 size={16}/>{t('grid')}{grid&&<Check size={14}/>}</button><button onClick={()=>void command('view.actualSize')}>{t('actual')}</button><button onClick={()=>void command('view.zoomOut')}><ZoomOut size={16}/>−</button><button onClick={()=>void command('view.zoomIn')}><ZoomIn size={16}/>+</button><hr/><button onClick={()=>void command('view.inspector')}><PanelRight size={16}/>{t('properties')}</button><button onClick={()=>void command('view.focus')}><Maximize2 size={16}/>{t('fullscreen')}</button><button onClick={()=>setModal('settings')}>{t('settings')}</button></RibbonMenu>
@@ -1275,7 +1276,7 @@ export default function App() {
     <Dialog title={t('docsOpen')} open={modal === 'docsOpen'} close={() => setModal('')}>{docsList === null ? <p>{t('docsLoading')}</p> : docsList.length === 0 ? <p>{t('docsEmpty')}</p> : <div className="docs-list">{docsList.map(item => <button key={item.id} className="wide-button" onClick={() => { if (docsHost) void pickDocsFile(docsHost, item.id); }}><span>{item.name}</span><small>{item.modified}</small></button>)}</div>}</Dialog>
     <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.empty ? t('nothingYet') : `${chosen.width} × ${chosen.height} px`}</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
     <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>
-    <HuisstijlDialog open={modal === 'huisstijl'} close={() => setModal('')} style={houseStyle} onChange={chooseHouseStyle} t={t}/>
+    <HuisstijlDialog open={modal === 'huisstijl'} close={() => setModal('')} style={houseStyle} onChange={chooseHouseStyle} language={language} t={t}/>
     {!isPlatformBuild && <Dialog title="API · MCP" open={modal === 'api'} close={() => setModal('')}><p>{t('apiHint')}</p><code>{apiBase}</code><label>{t('token')}<input type="password" autoComplete="off" value={token} onChange={e => { setToken(e.target.value); setRemote(null); }}/></label><div className="form-row"><button className="wide-button" disabled={apiBusy || !token} onClick={() => void apiAction('list')}>{t('connect')}</button><button className="primary" disabled={apiBusy || !token} onClick={() => void apiAction('push')}>{t('push')}</button></div><label>{t('documentId')}<input value={remoteId} onChange={e => setRemoteId(e.target.value)}/></label>{remoteList.length > 0 && <select aria-label={t('project')} onChange={e => setRemoteId(e.target.value)} value={remoteId}><option value="">—</option>{remoteList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>}<button className="wide-button" disabled={apiBusy || !token || !remoteId} onClick={() => void apiAction('pull')}>{t('pull')}</button>{remote && <small>{remote.id} · revision {remote.revision}</small>}</Dialog>}
   </div>;
 }

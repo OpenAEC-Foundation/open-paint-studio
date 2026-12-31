@@ -32,6 +32,7 @@ The Forge dark theme with all objects selected using Ctrl+A.
 - Several drawings in one window, each in its own tab with its own undo steps, file and draft. New and Open use a new tab; closing one asks first when it has changes that are not in a file.
 - Undo/redo (40 recent document states), Ctrl+wheel zoom, middle-button drag to pan, pixel grid and local draft recovery using IndexedDB.
 - Ctrl+A selects all objects together for moving, resizing or deleting; text fields retain normal text selection.
+- The house style of your company in the desktop app, shared with the other OpenAEC tools: from a folder with a `brand.yaml`, or from a SuperCloud environment with an OpenAEC account. Its colors join the palette, and its logo goes in the drawing as an object or as a watermark. In the Snap, signing in first needs `sudo snap connect open-paint-studio:password-manager-service`; without it, use the folder.
 - Dutch and English; the OpenAEC-Blueprint themes light, dark, Blueprint, high contrast dark and high contrast light. Fonts are bundled for offline use.
 
 ## Run
@@ -73,11 +74,33 @@ The same image tools also run as a service for apps, scripts and AI agents of a 
 
 ## SuperCloud workplace
 
-`pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image (only in the SuperCloud web workplace; the desktop app does not connect to the SuperCloud). `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
+`pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image (only in the SuperCloud web workplace; the desktop app only connects to the SuperCloud to fetch a house style). `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
+
+## OpenAEC Linux and managed mode
+
+The AppImage also runs in OpenAEC Linux, the Linux environment that the OpenAEC SuperCloud streams to the browser, and in any other container: extracted (`--appimage-extract`, then `squashfs-root/AppRun [file]`), without FUSE, a graphics card, an X server, a system tray, notifications or a keyring, under a small Wayland compositor. `scripts/check-appimage.sh` starts it that way for every build and before a release, with a screenshot, and measures the memory at rest for the release notes.
+
+| Variable | What it does |
+| --- | --- |
+| `OPENAEC_BEHEERD=1` | Managed mode: whoever manages the environment decides the version. No update check, update message or download. Paint has no updater yet; one that comes has to ask `updates_allowed()` in `src-tauri/src/environment.rs` first. |
+| `OPENAEC_MAP` | An existing folder, for example `/openaec`. The dialogs to open and save start there; a drawing that has a file keeps the folder of that file. |
+
+On Linux, `SIGTERM` (logging out, `docker stop`) gives Paint at most 5 seconds to write the drafts of the open drawings; then it stops, with exit code 0. The next start brings them back when it has the same home folder. Send the signal to Paint itself, not to the WebKit processes it started. Without a graphics card (no `/dev/dri/renderD*`) the AppImage sets `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_DISABLE_COMPOSITING_MODE` and `LIBGL_ALWAYS_SOFTWARE`, unless they are set already.
+
+Network: Paint makes no connection until you sign in with your OpenAEC account, in managed mode or not, and sends no telemetry. When you are signed in, in Paint or in another OpenAEC tool on that computer, opening the house style window contacts the OpenAEC cloud and your environment. Only a click on the OpenAEC-Blueprint link in Settings opens a website. The link for AI assistants ([Command line, AI assistants and API](#command-line-ai-assistants-and-api)) listens on `127.0.0.1` inside the container only, so nothing outside it can reach Paint. An MCP server for the SuperCloud, with a port and a key from `OPENAEC_MCP_POORT` and `OPENAEC_MCP_GEHEIM`, is not there yet: the shared OpenAEC code first has to be able to listen on the internal network of the environment ([OpenAEC-Blueprint#61](https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint/issues/61)).
 
 ## Privacy
 
-The desktop app sends nothing about you or your drawings: no account, no telemetry, no update check. See [PRIVACY.md](PRIVACY.md) for the only network connections (the WebView2 download during installation, and a link you click). The SuperCloud section of [PRIVACY.md](PRIVACY.md) concerns the separate web build for the SuperCloud workplace; the desktop app does not connect to the SuperCloud.
+The desktop app never sends your drawings: no telemetry, no update check, and no account needed. Its only network connections, described in [PRIVACY.md](PRIVACY.md):
+
+| When | Where to |
+| --- | --- |
+| Installing on Windows without WebView2 | Microsoft |
+| You click the link in Settings | `github.com` |
+| You sign in or out with an OpenAEC account in the House style window | `cloud.open-aec.eu`, signing in through your own browser |
+| You are signed in and open that window or fetch the house style | your own SuperCloud environment |
+
+The SuperCloud section of [PRIVACY.md](PRIVACY.md) concerns the separate web build for the SuperCloud workplace.
 
 ## Style provenance
 

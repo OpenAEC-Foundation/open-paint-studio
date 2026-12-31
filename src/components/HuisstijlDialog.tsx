@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import Dialog from './Dialog';
+import HuisstijlCloud from './HuisstijlCloud';
 import { chooseHouseStyleFolder, clearHouseStyle, huisstijlErrorLabel, type HouseStyle } from '../huisstijl';
 import { isDesktop } from '../storage';
 import { isPlatformBuild } from '../supercloud/platform';
 import type { Label } from '../labels';
 
-/** The house style of the company (issue #23): what is chosen, and in the desktop app a folder to choose or the way back to OpenAEC. */
-export default function HuisstijlDialog({ open, close, style, onChange, t }: { open: boolean; close: () => void; style: HouseStyle; onChange: (style: HouseStyle) => void; t: (key: Label) => string }) {
+/** The house style of the company (issue #23): what is chosen, and in the desktop app a trade name of the SuperCloud or a folder to choose, or the way back to OpenAEC. */
+export default function HuisstijlDialog({ open, close, style, onChange, language, t }: { open: boolean; close: () => void; style: HouseStyle; onChange: (style: HouseStyle) => void; language: string; t: (key: Label) => string }) {
   const [error, setError] = useState<Label | null>(null), [working, setWorking] = useState(false);
   // Only the desktop app knows the house style of this computer; the browser and the SuperCloud workplace stay OpenAEC.
   const canChoose = !isPlatformBuild && isDesktop();
@@ -31,7 +32,7 @@ export default function HuisstijlDialog({ open, close, style, onChange, t }: { o
     </dl>
     {style.warnings.length > 0 && <><h3>{t('huisstijlWarnings')}</h3><ul className="help-notes">{style.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></>}
     {error && <p className="huisstijl-error" role="alert">{t(error)}</p>}
-    <p>{canChoose ? t('huisstijlShared') : t('huisstijlDesktopOnly')}</p>
+    {canChoose ? <><HuisstijlCloud open={open} style={style} onChange={onChange} language={language} t={t}/><h3>{t('huisstijlFolderTitle')}</h3><p>{t('huisstijlShared')}</p></> : <p>{t('huisstijlDesktopOnly')}</p>}
     {canChoose && <div className="question-actions">
       <button className="ribbon-small-button" disabled={working || style.origin === 'openaec'} onClick={() => void run(clearHouseStyle)}>{t('huisstijlReset')}</button>
       <button className="primary" disabled={working} onClick={() => void run(chooseHouseStyleFolder)}>{t('huisstijlChoose')}</button>
