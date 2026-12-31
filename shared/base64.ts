@@ -5,8 +5,10 @@ const native = Uint8Array as unknown as Native;
 const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const values = new Uint8Array(256).fill(255); for (let i = 0; i < 64; i++) values[letters.charCodeAt(i)] = i;
 
+/** The bytes of base64, also when it is cut into lines: ASCII white space is skipped, as atob and fromBase64 do. */
 export function fromBase64(text: string): Uint8Array {
   if (native.fromBase64) return native.fromBase64(text);
+  if (/[\t\n\f\r ]/.test(text)) text = text.replace(/[\t\n\f\r ]+/g, '');
   const length = text.length - (text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0), out = new Uint8Array(Math.floor(length * 3 / 4));
   let n = 0, wrong = 0;
   for (let i = 0, at = 0; i < length; i++) {

@@ -101,6 +101,11 @@ With the SHA-256 of a key of your own in `API_KEY_SHA256`, that key counts. `GET
 `GET /v1/tools` lists every command, `POST /v1/tools/<id>` runs one with its parameters as the body, and `POST /mcp` is the
 MCP server over HTTP. Requests from a browser (with an `Origin`) are refused.
 
+Memory: the renderer (CanvasKit, WebAssembly) starts at the first command that needs pixels or the width of a text, and
+its memory grows to the largest drawing or image it handled and does not shrink until `serve` stops. Besides the drawings
+of the session, the module keeps the last few opened images and `.ifcxb` files, to write them again unchanged, and the
+last few pictures it rendered: at most 100 million characters of each (some 100 MB), the newest always.
+
 ## Exit status
 
 | Status | Meaning |

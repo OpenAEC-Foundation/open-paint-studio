@@ -49,6 +49,8 @@ export function imageHeader(bytes: Uint8Array): { kind: ImageKind; width: number
       if (packed !== 1 && packed !== 2 && view.getUint32(10, true) + rows > bytes.length) throw damaged();
       return { kind: 'BMP', width, height };
     }
+    // A PNG of which the first bytes changed, such as when it went through something that writes text: it says so in them.
+    if (text(1, 3) === 'PNG' || text(12, 4) === 'IHDR') throw damaged();
   } catch (error) { throw error instanceof RangeError ? damaged() : error; } // the header itself is cut off
   return null;
 }

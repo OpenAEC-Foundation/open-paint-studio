@@ -6,7 +6,7 @@ The SuperCloud host contract in `src/supercloud/host.ts` follows OpenAEC-Bluepri
 
 OpenAEC brand assets, `src/components/ribbon/Ribbon.css`, `RibbonGroup.tsx` and `RibbonTab.tsx` were copied/adapted from [OpenAEC-Foundation/OpenAEC-style-book](https://github.com/OpenAEC-Foundation/OpenAEC-style-book), revision `dfdcd415b26604081b1699560621d3e9ae7ea6bf`, under Creative Commons Attribution-ShareAlike 4.0. The style book is archived; the ribbon now takes all its colours from the OpenAEC-Blueprint tokens. Copyright OpenAEC Foundation and contributors. Full license: `public/brand/LICENSE`. Generated application icons derive from the OpenAEC symbol and retain that license. Changes adapt the template shell and ribbon to a Paint editor and remove unrelated modules.
 
-Inter, Inter AEC, Space Grotesk, JetBrains Mono, Noto Sans and Noto Sans Symbols are bundled from OpenAEC-Blueprint under the SIL Open Font License 1.1; the licences are in `public/licenses/*-OFL.txt`. Lucide icons are ISC licensed. React is MIT licensed. MCP TypeScript SDK is Apache-2.0 licensed. Zod and napi-rs/canvas are MIT licensed. ImageMagick WASM is Apache-2.0 licensed, with its bundled ImageMagick/delegate notices retained in `public/licenses/ImageMagick-WASM-NOTICE.txt` and `ImageMagick-WASM-LICENSE.txt`. cborg is Apache-2.0 licensed, copyright 2020 Rod Vagg; its notice is bundled in `public/licenses/cborg-LICENSE.txt`. html2canvas 1.4.1 (used by `src/openaec-kit/agent.ts` for a picture of the window) is MIT licensed, copyright 2012 Niklas von Hertzen; its license is in `node_modules/html2canvas/LICENSE`, and its dependencies css-line-break, text-segmentation, utrie and base64-arraybuffer are MIT licensed too. fflate 0.8.4 (which packs and unpacks `.ifcxb` in `paint-cli`) is MIT licensed, copyright Arjun Barrett; its license is in `node_modules/fflate/LICENSE`. esbuild only bundles the module of `paint-cli` while building and is not shipped. Full dependency licenses are retained in installed npm packages; see the lockfile for exact dependency versions.
+Inter, Inter AEC, Space Grotesk, JetBrains Mono, Noto Sans and Noto Sans Symbols are bundled from OpenAEC-Blueprint under the SIL Open Font License 1.1; the licences are in `public/licenses/*-OFL.txt`. Lucide icons are ISC licensed. React is MIT licensed. MCP TypeScript SDK is Apache-2.0 licensed. Zod and napi-rs/canvas are MIT licensed. ImageMagick WASM is Apache-2.0 licensed, with its bundled ImageMagick/delegate notices retained in `public/licenses/ImageMagick-WASM-NOTICE.txt` and `ImageMagick-WASM-LICENSE.txt`. cborg is Apache-2.0 licensed, copyright 2020 Rod Vagg; its notice is bundled in `public/licenses/cborg-LICENSE.txt`. html2canvas 1.4.1 (used by `src/openaec-kit/agent.ts` for a picture of the window) is MIT licensed, copyright 2012 Niklas von Hertzen; its license is in `node_modules/html2canvas/LICENSE`, and its dependencies css-line-break, text-segmentation, utrie and base64-arraybuffer are MIT licensed too. fflate 0.8.4 (which packs and unpacks `.ifcxb` in `paint-cli`, and in the app where the browser has no CompressionStream) is MIT licensed, copyright Arjun Barrett; its license is in `public/licenses/fflate-LICENSE.txt` and in full below, under "The engine of paint-cli". esbuild only bundles the module of `paint-cli` while building and is not shipped. Full dependency licenses are retained in installed npm packages; see the lockfile for exact dependency versions.
 
 New Paint editor, shared document model, API, MCP and build/signing scripts are MIT licensed. The source repository's MIT license does not relicense OpenAEC assets or template-derived files.
 
@@ -125,6 +125,44 @@ Paint takes shared OpenAEC code from [OpenAEC-Foundation/OpenAEC-Blueprint](http
 - Compiled into the prebuilt V8 library, each under its own license: Abseil (Apache-2.0), Highway (Apache-2.0 or BSD-3-Clause), libc++, libc++abi, libunwind and LLVM libc (Apache-2.0 with LLVM exception), fast_float (Apache-2.0, MIT or BSL-1.0), simdutf (Apache-2.0 or MIT), Dragonbox (Apache-2.0 with LLVM exception or BSL-1.0), FP16 (MIT) and PartitionAlloc of Chromium (BSD-3-Clause, the V8 authors' terms above).
 
 The program without a window (`paint-cli`) also contains CanvasKit (`canvaskit-wasm` 0.42.0, Skia compiled to WebAssembly), copyright (c) 2011 Google Inc., under the BSD 3-Clause License: `public/licenses/CanvasKit-LICENSE.txt`. It contains the fonts Liberation Sans, Liberation Serif and Liberation Mono 2.1.5 (regular and bold), digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine, copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation, under the SIL Open Font License 1.1: `public/licenses/Liberation-OFL.txt`. The font files are unchanged and packed with gzip. The web app contains neither CanvasKit nor the Liberation fonts. The desktop app installs both license files next to this one.
+
+That `canvaskit.wasm` (`bin/full`, built by Skia's `modules/canvaskit/compile.sh release` at Skia commit `66108990f8f6edbfe9650d7023b5cf1154d71910`, the one of 0.42.0) has these libraries compiled in, each under its own license. Their license texts, unchanged and from the revisions in Skia's `DEPS` at that commit, are in `public/licenses/CanvasKit-THIRD-PARTY.txt`, which the desktop app installs next to this one.
+
+- **FreeType** 2.14.2, under the FreeType License (FTL), with its gzip module under the zlib license and `fthash.c` under an MIT-style notice (copyright 2000 Computing Research Labs, New Mexico State University; 2001-2015 Francesco Zappa Nardelli). As the FTL asks: Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
+- **HarfBuzz** 13.1.0, under the "Old MIT" license; copyright Google, Inc., Behdad Esfahbod, Red Hat, Inc. and the others in its `COPYING`.
+- **ICU** 78.2 with its data, under the Unicode License v3 (its text is above, under V8) and, for the word-break dictionaries in its data, the notices in ICU's `LICENSE`.
+- **libjpeg-turbo** 3.1.0, under the IJG License and the Modified (3-clause) BSD License; copyright 2009-2024 D. R. Commander, 2015 Viktor Szathmáry. This software is based in part on the work of the Independent JPEG Group.
+- **libpng** 1.6.56, under the PNG Reference Library License version 2 and the libpng license; copyright 1995-2026 The PNG Reference Library Authors, 2018-2026 Cosmin Truta, 2000-2002, 2004, 2006-2018 Glenn Randers-Pehrson, 1996-1997 Andreas Dilger, 1995-1996 Guy Eric Schalnat, Group 42, Inc.
+- **libwebp** 1.4.0, under the BSD 3-Clause License, with its patent grant; copyright 2010 Google Inc.
+- **Wuffs** 0.3, which reads GIF, under the Apache License 2.0.
+- **zlib** 1.3.0.1 of Chromium, under the zlib license; copyright 1995-2022 Jean-loup Gailly and Mark Adler.
+- **Brotli**, which reads WOFF2 fonts in FreeType, MIT; copyright 2009, 2010, 2013-2016 the Brotli Authors.
+- The font **Noto Mono** (Regular), copyright 2007 Google Inc., under the SIL Open Font License 1.1 (the same license as in `public/licenses/Liberation-OFL.txt`).
+- From Emscripten, which compiled it: its runtime, musl libc (MIT), and libc++, libc++abi and compiler-rt (Apache-2.0 with LLVM exception).
+
+- **fflate** 0.8.4, MIT, from its `LICENSE`:
+
+    MIT License
+
+    Copyright (c) 2026 Arjun Barrett
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
 
 ## License texts
 
