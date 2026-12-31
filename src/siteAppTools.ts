@@ -3,13 +3,14 @@
  *
  * The site sends a tool call through its bridge to `run(name, args)` in the frame of the app. The tools work on the
  * document of the editor through `PaintHost` (App.tsx): every change is one undo step, like an edit by hand. The image
- * commands are the ones of the ribbon (documentCommands.ts). No network, no popups, no messages to other windows.
+ * commands are the ones of the ribbon. What they do to the drawing is the module of #22 (src/module/module.ts), one implementation
+ * for every way in; its English refusals become the codes of these tools. No network, no popups, no messages to other windows.
  * A refusal is an Error with a short code; a value is plain JSON.
  */
 import { z } from 'zod';
-import { colorSchema, documentSchema, newDocument, operationSchema, type Operation, type PaintDocument } from '../shared/document.js';
-import { operationBounds, transformedOperation, withFills } from '../shared/geometry.js';
-import { filterDocument, flatten, recolorFill, transformDocument, type Render, type TransformAction } from './documentCommands.js';
+import { colorSchema, documentSchema, newDocument, type Operation, type PaintDocument } from '../shared/document.js';
+import type { Render } from './documentCommands.js';
+import { apply, checkParams, MAX_CAPTURE_CHARS, type Params, type Result } from './module/module.js';
 
 export interface PaintHost {
   document(): PaintDocument;
@@ -118,67 +119,74 @@ export const siteAppToolDefinitions: SiteAppToolDefinition[] = (Object.keys(sche
 });
 const definitions = siteAppToolDefinitions;
 
-const shapeTypes = { rechthoek: 'rectangle', ellips: 'ellipse', lijn: 'line' } as const;
 const typeNames: Record<Operation['type'], string> = { brush: 'penseel', eraser: 'gum', fill: 'vulling', line: 'lijn', rectangle: 'rechthoek', ellipse: 'ellips', text: 'tekst', image: 'afbeelding' };
 const tools: Record<string, string> = { ...typeNames, picker: 'pipet', crop: 'bijsnijden', select: 'selecteren' };
-const directions: Record<z.infer<typeof schemas.paint_draaien>['richting'], TransformAction> = { rechts: 'rotate', links: 'rotateLeft', horizontaal_spiegelen: 'flip', verticaal_spiegelen: 'flipVertical' };
+const kinds = { rechthoek: 'rectangle', ellips: 'ellipse', lijn: 'line', tekst: 'text', penseel: 'brush' } as const;
+const turns: Record<z.infer<typeof schemas.paint_draaien>['richting'], [string, string]> = {
+  rechts: ['image.rotate', 'right'], links: ['image.rotate', 'left'], horizontaal_spiegelen: ['image.flip', 'horizontal'], verticaal_spiegelen: ['image.flip', 'vertical'],
+};
 const filters = { grijswaarden: 'grayscale', negatief: 'invert', sepia: 'sepia', aanpassen: 'adjust' } as const;
-const round = (value: number) => Math.round(value * 10) / 10;
+/** The Dutch names of the fields, for the refusals that name one. */
+const fields: Record<string, string> = { from: 'van', to: 'naar', at: 'op', text: 'tekst', points: 'punten', color: 'kleur', size: 'dikte', opacity: 'dekking', filled: 'gevuld' };
 /** The contract keeps answers at about 30,000 characters; the capture gets smaller (and JPEG) until it fits. */
-export const MAX_CAPTURE_CHARS = 30_000;
+export { MAX_CAPTURE_CHARS };
 
 function argumentError(error: z.ZodError): Error {
   const issue = error.issues[0];
   return new Error(`ongeldige_argumenten: ${issue.path.join('.') || 'argumenten'} ${issue.message}`);
 }
 
-function bounds(doc: PaintDocument, op: Operation) {
-  const box = operationBounds(op.type === 'image' ? { ...op, sourceSize: op.sourceSize || { width: doc.width, height: doc.height } } : op);
-  return box && { x: round(box.x), y: round(box.y), breedte: round(box.width), hoogte: round(box.height) };
+/** A refusal of the module, in English, and what these tools have always said instead. */
+type Codes = [RegExp, (found: RegExpExecArray) => string][];
+const always: Codes = [[/the result is not a drawing the app can keep \(.*?: (.*)\)\.$/, found => `ongeldig_resultaat: ${found[1]}`]];
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const noLayer = (doc: PaintDocument): Codes => [[/there is no object (\d+);/, found => `laag_bestaat_niet: index ${found[1]}, er zijn ${doc.operations.length} lagen`]];
+
+/** One layer of paint_lagen, from a line of object.list. */
+function layer(row: Record<string, unknown>) {
+  const line: Record<string, unknown> = { index: row.index, soort: typeNames[row.kind as Operation['type']] };
+  if ('color' in row) line.kleur = row.color;
+  if ('size' in row) { line.dikte = row.size; line.dekking = row.opacity; }
+  if ('filled' in row) line.gevuld = row.filled;
+  if ('text' in row) line.tekst = row.text;
+  if ('points' in row) line.punten = row.points;
+  const box = row.bounds as { x: number; y: number; width: number; height: number } | undefined;
+  if (box) line.grenzen = { x: box.x, y: box.y, breedte: box.width, hoogte: box.height };
+  return line;
 }
 
-function layer(doc: PaintDocument, op: Operation, i: number) {
-  const row: Record<string, unknown> = { index: i, soort: typeNames[op.type] };
-  if ('color' in op) row.kleur = op.color;
-  if ('size' in op) { row.dikte = op.size; row.dekking = op.opacity; }
-  if ('filled' in op && op.type !== 'line') row.gevuld = op.filled;
-  if (op.type === 'text') row.tekst = op.text.length > 200 ? `${op.text.slice(0, 200)}…` : op.text;
-  if (op.type === 'brush' || op.type === 'eraser') row.punten = op.points.length;
-  const box = bounds(doc, op);
-  if (box) row.grenzen = box;
-  return row;
-}
-
-function toOperation(input: z.infer<typeof shape>, settings: ReturnType<PaintHost['settings']>, i: number): Operation {
-  const style = { color: input.kleur ?? settings.color, size: input.dikte ?? settings.size, opacity: input.dekking ?? settings.opacity };
-  const missing = (field: string) => new Error(`ongeldige_argumenten: vormen.${i}.${field} ontbreekt voor ${input.soort}`);
-  let op: unknown;
-  if (input.soort === 'tekst') {
-    if (!input.op) throw missing('op');
-    if (!input.tekst) throw missing('tekst');
-    op = { type: 'text', at: input.op, text: input.tekst, ...style, size: input.dikte ?? Math.max(settings.size, 32), fontFamily: input.lettertype ?? 'sans-serif', bold: input.vet ?? false };
-  } else if (input.soort === 'penseel') {
-    if (!input.punten) throw missing('punten');
-    op = { type: 'brush', points: input.punten, ...style };
-  } else {
-    if (!input.van) throw missing('van');
-    if (!input.naar) throw missing('naar');
-    op = { type: shapeTypes[input.soort], from: input.van, to: input.naar, filled: input.gevuld ?? (input.soort === 'lijn' ? false : settings.filled), ...style };
-  }
-  const parsed = operationSchema.safeParse(op);
-  if (!parsed.success) throw new Error(`ongeldige_argumenten: vormen.${i}.${parsed.error.issues[0].path.join('.')} ${parsed.error.issues[0].message}`);
-  return parsed.data;
-}
-
-function checkIndex(doc: PaintDocument, i: number) {
-  if (i >= doc.operations.length) throw new Error(`laag_bestaat_niet: index ${i}, er zijn ${doc.operations.length} lagen`);
+/** A shape of paint_tekenen as draw.shapes takes it: only the fields of its kind, as this tool always ignored the others. */
+function toShape(input: z.infer<typeof shape>): Params {
+  const kind = kinds[input.soort], out: Params = { kind };
+  const put = (name: string, value: unknown) => { if (value !== undefined) out[name] = value; };
+  if (kind === 'text') { put('at', input.op); put('text', input.tekst); }
+  else if (kind === 'brush') put('points', input.punten);
+  else { put('from', input.van); put('to', input.naar); }
+  put('color', input.kleur); put('size', input.dikte); put('opacity', input.dekking);
+  if (kind === 'rectangle' || kind === 'ellipse') put('filled', input.gevuld);
+  if (kind === 'text') { put('font', input.lettertype); put('bold', input.vet); }
+  return out;
 }
 
 export function createSiteAppTools(host: PaintHost): SiteAppTools {
-  const summary = () => {
+  /** A command of the module (src/module/module.ts) on the drawing of the editor, with the style of its tool. */
+  const command = async (id: string, params: Params, codes: Codes = []): Promise<Result> => {
+    try { checkParams(id, params); } catch (error) { throw new Error(`ongeldige_argumenten: ${message(error)}`); }
     const doc = host.document(), settings = host.settings();
+    try {
+      return await apply(id, params, doc, {
+        render: host.render, capture: (drawing, width, height, type) => host.capture(drawing, width, height, type),
+        style: { color: settings.color, size: settings.size, opacity: settings.opacity, filled: settings.filled, font: 'sans-serif', bold: false },
+      });
+    } catch (error) {
+      for (const [pattern, dutch] of [...codes, ...always]) { const found = pattern.exec(message(error)); if (found) throw new Error(dutch(found)); }
+      throw error;
+    }
+  };
+  const summary = async () => {
+    const settings = host.settings(), inspected = (await command('document.inspect', {})).value as { name: string; width: number; height: number; background: string; keepObjects: boolean; objects: number };
     return {
-      naam: doc.name, breedte: doc.width, hoogte: doc.height, achtergrond: doc.background, vectorenBewaren: doc.retainVectors, lagen: doc.operations.length,
+      naam: inspected.name, breedte: inspected.width, hoogte: inspected.height, achtergrond: inspected.background, vectorenBewaren: inspected.keepObjects, lagen: inspected.objects,
       gereedschap: { soort: tools[settings.tool] ?? settings.tool, kleur: settings.color, dikte: settings.size, dekking: settings.opacity, gevuld: settings.filled },
       kanOngedaanMaken: host.canUndo(), kanOpnieuw: host.canRedo(),
       ...(host.file ? { bestand: host.file() } : {}),
@@ -190,51 +198,38 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
     host.commit(parsed.data);
     return summary();
   };
+  /** A command that changes the drawing: its result is one undo step. */
+  const change = async (id: string, params: Params, codes: Codes = []) => save((await command(id, params, codes)).doc!);
   const handlers: { [K in ToolName]: (args: z.infer<(typeof schemas)[K]>) => Promise<unknown> | unknown } = {
     paint_stand: summary,
-    paint_lagen: ({ van = 0, aantal = 50 }) => {
+    paint_lagen: async ({ van = 0, aantal = 50 }) => {
+      const { total, objects } = (await command('object.list', { from: van, count: aantal })).value as { total: number; objects: Record<string, unknown>[] };
+      return { totaal: total, van, lagen: objects.map(layer) };
+    },
+    paint_tekenen: ({ vormen }) => change('draw.shapes', { shapes: vormen.map(toShape) }, [
+      [/shapes\[(\d+)\]\.(\w+) is missing;/, found => `ongeldige_argumenten: vormen.${found[1]}.${fields[found[2]] ?? found[2]} ontbreekt voor ${vormen[Number(found[1])].soort}`],
+      [/^draw\.shapes: shapes\[(\d+)\]\.(\S*): (.*)$/, found => `ongeldige_argumenten: vormen.${found[1]}.${found[2]} ${found[3]}`],
+      [/holds at most 2000 objects/, () => 'te_veel_lagen: maximaal 2000'],
+    ]),
+    paint_laag_wijzigen: ({ index: i, kleur, dikte, dekking, gevuld, tekst, verschuif }) => {
       const doc = host.document();
-      return { totaal: doc.operations.length, van, lagen: doc.operations.slice(van, van + aantal).map((op, i) => layer(doc, op, van + i)) };
+      if (i >= doc.operations.length) throw new Error(`laag_bestaat_niet: index ${i}, er zijn ${doc.operations.length} lagen`);
+      // Nothing to change: the drawing as it is, as one step, as this tool always did. The module refuses that.
+      if ([kleur, dikte, dekking, gevuld, tekst, verschuif].every(value => value === undefined)) return save(doc);
+      const params: Params = { index: i };
+      for (const [name, value] of [['color', kleur], ['size', dikte], ['opacity', dekking], ['filled', gevuld], ['text', tekst], ['move', verschuif]] as const) if (value !== undefined) params[name] = value;
+      return change('object.update', params, [...noLayer(doc),
+        [/(\w+) does not go with object \d+/, found => `niet_voor_deze_laag: ${fields[found[1]] ?? found[1]} kan niet bij een ${typeNames[doc.operations[i].type]}`]]);
     },
-    paint_tekenen: async ({ vormen }) => {
-      const doc = host.document(), settings = host.settings();
-      const added = vormen.map((input, i) => toOperation(input, settings, i));
-      if (doc.operations.length + added.length > 2000) throw new Error('te_veel_lagen: maximaal 2000');
-      return save(await flatten({ ...doc, operations: [...doc.operations, ...added] }, host.render));
-    },
-    paint_laag_wijzigen: async ({ index: i, kleur, dikte, dekking, gevuld, tekst, verschuif }) => {
-      const doc = host.document();
-      checkIndex(doc, i);
-      let op = doc.operations[i];
-      const refuse = (field: string) => { throw new Error(`niet_voor_deze_laag: ${field} kan niet bij een ${typeNames[op.type]}`); };
-      if (kleur !== undefined) op = op.type === 'fill' ? await recolorFill(op, kleur, host.render) : 'color' in op ? { ...op, color: kleur } as Operation : refuse('kleur');
-      if (dikte !== undefined) op = 'size' in op ? { ...op, size: dikte } as Operation : refuse('dikte');
-      if (dekking !== undefined) op = 'opacity' in op ? { ...op, opacity: dekking } as Operation : refuse('dekking');
-      if (gevuld !== undefined) op = op.type === 'rectangle' || op.type === 'ellipse' ? { ...op, filled: gevuld } : refuse('gevuld');
-      if (tekst !== undefined) op = op.type === 'text' ? { ...op, text: tekst } : refuse('tekst');
-      const along = new Set(withFills(doc.operations, i));
-      return save({ ...doc, operations: doc.operations.map((item, j) => {
-        const next = j === i ? op : item;
-        return verschuif && along.has(j) ? transformedOperation(next, [1, 0, 0, 1, verschuif.x, verschuif.y], doc) : next;
-      }) });
-    },
-    paint_laag_verwijderen: ({ indices }) => {
-      const doc = host.document(), remove = new Set(indices);
-      for (const i of indices) { checkIndex(doc, i); for (const j of withFills(doc.operations, i)) remove.add(j); }
-      return save({ ...doc, operations: doc.operations.filter((_, i) => !remove.has(i)) });
-    },
-    paint_bijsnijden: async ({ x, y, breedte, hoogte }) => {
-      const doc = host.document();
-      if (Math.min(doc.width, x + breedte) - Math.max(0, x) < 1 || Math.min(doc.height, y + hoogte) - Math.max(0, y) < 1) throw new Error('buiten_afbeelding: het gebied valt niet op de afbeelding');
-      return save(await transformDocument(doc, 'crop', host.render, { from: { x, y }, to: { x: x + breedte, y: y + hoogte } }));
-    },
-    paint_schalen: async ({ breedte, hoogte }) => {
-      if (breedte * hoogte > 8_388_608) throw new Error('te_groot: maximaal 8 megapixel');
-      return save(await transformDocument(host.document(), 'resize', host.render, { width: breedte, height: hoogte }));
-    },
-    paint_draaien: async ({ richting }) => save(await transformDocument(host.document(), directions[richting], host.render)),
-    paint_filter: async ({ soort, helderheid = 0, contrast = 0, verzadiging = 100 }) =>
-      save(await filterDocument(host.document(), filters[soort], host.render, { brightness: helderheid, contrast, saturation: verzadiging })),
+    paint_laag_verwijderen: ({ indices }) => change('object.delete', { indices }, noLayer(host.document())),
+    paint_bijsnijden: ({ x, y, breedte, hoogte }) => change('image.crop', { x, y, width: breedte, height: hoogte },
+      [[/does not lie on the drawing/, () => 'buiten_afbeelding: het gebied valt niet op de afbeelding']]),
+    paint_schalen: ({ breedte, hoogte }) => change('image.resize', { width: breedte, height: hoogte }, [[/at most 8 megapixels/, () => 'te_groot: maximaal 8 megapixel']]),
+    paint_draaien: ({ richting }) => change(turns[richting][0], { direction: turns[richting][1] }),
+    paint_filter: ({ soort, helderheid, contrast, verzadiging }) =>
+      // The other filters ignore the corrections, as this tool always did; the module refuses them there.
+      change('image.filter', soort === 'aanpassen' ? { kind: 'adjust', brightness: helderheid ?? 0, contrast: contrast ?? 0, saturation: verzadiging ?? 100 } : { kind: filters[soort] }),
+    // A new drawing in the place of this one, as one undo step: the module has no command for that (file.new is a new tab).
     paint_nieuw: ({ breedte, hoogte, naam, achtergrond }) => {
       if (breedte * hoogte > 8_388_608) throw new Error('te_groot: maximaal 8 megapixel');
       const doc = host.document();
@@ -245,17 +240,11 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       return summary();
     },
     paint_vastleggen: async ({ maximaal = 256 }) => {
-      const doc = host.document();
-      let scale = Math.min(1, maximaal / Math.max(doc.width, doc.height));
-      for (let attempt = 0; attempt < 6; attempt++, scale /= 2) {
-        const width = Math.max(1, Math.round(doc.width * scale)), height = Math.max(1, Math.round(doc.height * scale));
-        for (const type of ['image/png', 'image/jpeg'] as const) {
-          const image = await host.capture(doc, width, height, type);
-          if (image.length <= MAX_CAPTURE_CHARS) return { afbeelding: image, breedte: width, hoogte: height, origineel: { breedte: doc.width, hoogte: doc.height } };
-        }
-      }
-      throw new Error('te_groot: de vastlegging past niet');
+      const { image, width, height, original } = (await command('document.preview', { format: 'png', size: maximaal }, [[/no image of the drawing fits/, () => 'te_groot: de vastlegging past niet']])).value as
+        { image: string; width: number; height: number; original: { width: number; height: number } };
+      return { afbeelding: image, breedte: width, hoogte: height, origineel: { breedte: original.width, hoogte: original.height } };
     },
+    // Saving in Docs belongs to the workplace of the SuperCloud, not to the module.
     paint_exporteren: ({ naam, formaat }) => {
       if (!host.exportToDocs) throw new Error('geen_docs: Paint is hier niet met Docs verbonden');
       if (formaat && !naam) throw new Error('ongeldige_argumenten: formaat alleen met een naam; een nieuwe versie houdt het formaat van het bestand');
