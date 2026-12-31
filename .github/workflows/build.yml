@@ -157,6 +157,19 @@ jobs:
           python=python3 cli=src-tauri/target/release/paint-cli
           if [ "$RUNNER_OS" = Windows ]; then python=python cli="$cli.exe"; fi
           "$python" openaec/check/check_tool.py "$cli" --file openaec/everything.ifcx "${changes[@]}"
+      # The open app: an assistant's commands reach it, and the document moves along when it opens and closes (#22 part 4).
+      # check_tool.py starts it on an Xvfb screen nobody sees. --commands-only leaves out the updater, which is not wired yet.
+      - name: Check paint-cli with the open app
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y xvfb
+          changes=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in ''|'#'*) ;; *) changes+=(--change "$line") ;; esac
+          done < openaec/changes.txt
+          python3 openaec/check/check_tool.py src-tauri/target/release/paint-cli --file openaec/everything.ifcx "${changes[@]}" \
+            --app src-tauri/target/release/openaec-paint-studio --commands-only
       - name: Sign and verify distributable artifacts
         if: github.event_name == 'workflow_dispatch' && inputs.sign
         env:
