@@ -22,7 +22,7 @@ export const helpTexts: Record<'en' | 'nl', Help> = {
       'Voor PDF’s en meten op schaal is er Open PDF Studio.',
     ],
     drafts: 'Elk tabblad heeft een concept op dit apparaat. Wis je de browsergegevens, dan is dat weg: sla je werk op als bestand.',
-    houseStyle: 'Huisstijl rechtsonder: kies de map met de brand.yaml van je bedrijf. Zijn kleuren staan dan bij Kleuren, en Logo invoegen zet het logo als los object in de tekening.',
+    houseStyle: 'Huisstijl rechtsonder: haal de huisstijl van je bedrijf op met je OpenAEC-account, of kies de map met de brand.yaml. De kleuren staan dan bij Kleuren; Logo invoegen en Watermerk zetten het logo als los object in de tekening.',
   },
   en: {
     shortcuts: [
@@ -45,6 +45,6 @@ export const helpTexts: Record<'en' | 'nl', Help> = {
       'For PDFs and measuring to scale there is Open PDF Studio.',
     ],
     drafts: 'Every tab has a draft on this device. Clearing the browser data removes it: save your work to a file.',
-    houseStyle: 'House style, bottom right: choose the folder with the brand.yaml of your company. Its colors then appear under Colors, and Insert logo puts the logo in the drawing as an object of its own.',
+    houseStyle: 'House style, bottom right: fetch the house style of your company with your OpenAEC account, or choose the folder with its brand.yaml. Its colors then appear under Colors; Insert logo and Watermark put the logo in the drawing as an object of its own.',
   },
 };

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { operationSchema } from '../shared/document.js';
-import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, displayPath, houseStyleOf, huisstijlErrorLabel, loadHouseStyle, logoOperation, svgShape, type Installed, type HuisstijlColor } from '../src/huisstijl.js';
+import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, displayPath, fetchHouseStyle, firstTradeName, houseStyleOf, huisstijlErrorLabel, loadHouseStyle, loadTradeNames, logoOperation, svgShape, watermarkOperation, type Installed, type HuisstijlColor } from '../src/huisstijl.js';
 
 const installed = (colors: HuisstijlColor[], more: Partial<Installed['summary']> = {}): Installed => ({
   dir: 'C:\\Huisstijl\\Bouwbedrijf',
@@ -59,6 +59,22 @@ test('the logo keeps its shape, bottom right, inside the canvas', () => {
   assert.throws(() => logoOperation({ data: 'data:image/svg+xml;base64,PHN2Zy8+', width: 10, height: 10 }, { width: 100, height: 100 }));
 });
 
+test('the watermark is one image object, large and in the middle, in the shape of the logo', () => {
+  for (const doc of [{ width: 1200, height: 800 }, { width: 600, height: 1800 }, { width: 3000, height: 200 }, { width: 1, height: 1 }]) {
+    for (const logo of [{ width: 400, height: 100 }, { width: 100, height: 300 }, { width: 6000, height: 2000 }]) {
+      const op = watermarkOperation({ data: png, ...logo }, doc);
+      assert(op.type === 'image' && op.sourceSize && op.transform && op.id);
+      // An ordinary image object: no field of its own for how see-through it is.
+      assert.deepEqual(Object.keys(op).sort(), ['data', 'id', 'sourceSize', 'transform', 'type']);
+      const [a, b, c, d, x, y] = op.transform, w = op.sourceSize.width * a, h = op.sourceSize.height * d;
+      assert.equal(b, 0); assert.equal(c, 0); assert.equal(a, d);
+      assert(Math.abs(w / h - logo.width / logo.height) < 0.01, `shape ${JSON.stringify({ doc, logo })}`);
+      assert(Math.abs(x + w / 2 - doc.width / 2) < 1e-6 && Math.abs(y + h / 2 - doc.height / 2) < 1e-6, `middle ${JSON.stringify({ doc, logo })}`);
+      assert(Math.abs(Math.max(w / doc.width, h / doc.height) - 0.6) < 1e-6, `large ${JSON.stringify({ doc, logo })}`);
+    }
+  }
+});
+
 test('the OpenAEC palette is the palette of the app', () => {
   // App.tsx shows this list itself, with no copy of its own; the 30 colours are those it always had.
   const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
@@ -80,6 +96,39 @@ test('errors of a folder say so', () => {
   assert.equal(huisstijlErrorLabel(new Error('C:\\x\\brand.yaml: The system cannot find the file specified.')), 'huisstijlErrorFolder');
   assert.equal(huisstijlErrorLabel('Access is denied.'), 'huisstijlErrorGeneric');
   assert.equal(huisstijlErrorLabel(undefined), 'huisstijlErrorGeneric');
+});
+
+test('errors of the SuperCloud each have their own sentence', () => {
+  assert.equal(huisstijlErrorLabel('offline'), 'huisstijlErrorOffline');
+  assert.equal(huisstijlErrorLabel('signed_out'), 'huisstijlErrorSignedOut');
+  assert.equal(huisstijlErrorLabel('unauthorized'), 'huisstijlErrorUnauthorized');
+  for (const code of ['forbidden', 'not_your_environment']) assert.equal(huisstijlErrorLabel(code), 'huisstijlErrorForbidden');
+  assert.equal(huisstijlErrorLabel('not_found'), 'huisstijlErrorNotFound');
+  assert.equal(huisstijlErrorLabel('failed'), 'huisstijlErrorFetch');
+  assert.equal(huisstijlErrorLabel('constructor'), 'huisstijlErrorGeneric');
+});
+
+test('the trade name that is chosen now comes first, else the default one', () => {
+  const names = [{ naam: 'Advies' }, { naam: 'Bouw', standaard: true }, { naam: 'Civiel' }];
+  assert.equal(firstTradeName(names, 'Civiel'), 'Civiel');
+  assert.equal(firstTradeName(names, 'Weg'), 'Bouw');
+  assert.equal(firstTradeName([{ naam: 'Advies' }]), 'Advies');
+  assert.equal(firstTradeName([]), '');
+});
+
+test('fetching gives the environment and the trade name, and reads the logo', async () => {
+  const calls: { command: string; args: unknown }[] = [];
+  const cloud = installed([{ key: 'primary', hex: '#1F6F43' }], { origin: 'cloud', host: 'voorbeeld.cloud.example', view: 'lid', logo: 'C:\\Huisstijl\\logo.png', updated: '2026-12-01 10:00:00', warnings: ['Weinig contrast'], skipped: ['logo white: offline', ''] });
+  const invoke = async (command: string, args: unknown) => { calls.push({ command, args }); return command === 'huisstijl_fetch' ? cloud : command === 'huisstijl_logo' ? png : [{ naam: 'Bouwbedrijf BV', standaard: true }, { naam: '' }, null]; };
+  Object.assign(globalThis, { window: { __TAURI_INTERNALS__: { invoke } } });
+  try {
+    assert.deepEqual(await loadTradeNames('voorbeeld'), [{ naam: 'Bouwbedrijf BV', standaard: true }]);
+    const style = await fetchHouseStyle('voorbeeld', 'Bouwbedrijf BV');
+    assert.equal(style.origin, 'cloud'); assert.equal(style.logo, png); assert.deepEqual(style.colors, ['#1f6f43']); assert.deepEqual(style.warnings, ['Weinig contrast', 'logo white: offline']);
+    await fetchHouseStyle('voorbeeld', '');
+  } finally { delete (globalThis as { window?: unknown }).window; }
+  assert.deepEqual(calls.map(call => call.command), ['huisstijl_trade_names', 'huisstijl_fetch', 'huisstijl_logo', 'huisstijl_fetch', 'huisstijl_logo']);
+  assert.deepEqual(calls[0].args, { host: 'voorbeeld' }); assert.deepEqual(calls[1].args, { host: 'voorbeeld', tradeName: 'Bouwbedrijf BV' }); assert.deepEqual(calls[3].args, { host: 'voorbeeld', tradeName: null });
 });
 
 test('a folder is shown as a person writes it, without the \\\\?\\ prefix of Windows', () => {
@@ -131,6 +180,9 @@ test('looking again reads the logo only when the folder or its logo file changed
     calls.length = 0; status = installed([], { logo: 'C:\\Huisstijl\\nieuw.png' });
     await loadHouseStyle(again); assert.deepEqual(calls, ['huisstijl_status', 'huisstijl_logo']);
     calls.length = 0; status = { ...installed([], { logo: logoFile }), dir: 'D:\\Ander' };
+    await loadHouseStyle(again); assert.deepEqual(calls, ['huisstijl_status', 'huisstijl_logo']);
+    // Fetched again by another tool: the same file, changed in Beheer.
+    calls.length = 0; status = installed([], { logo: logoFile, updated: '2026-12-01' });
     await loadHouseStyle(again); assert.deepEqual(calls, ['huisstijl_status', 'huisstijl_logo']);
     calls.length = 0; status = null;
     assert.equal(await loadHouseStyle(again), OPENAEC_HOUSE_STYLE); assert.deepEqual(calls, ['huisstijl_status']);

@@ -31,6 +31,9 @@ jobs:
       # newest matching versions; the app itself builds with src-tauri/Cargo.lock.
       - name: Test the house style crate (the Rust that comes with the runner)
         run: cargo test --manifest-path openaec/crates/openaec-huisstijl/Cargo.toml
+      # Its credential store (keyring) builds against D-Bus on Linux; the desktop job gets it with GTK.
+      - name: Test the account crate (an imitated cloud, no real sign-in)
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev && cargo test --manifest-path openaec/crates/openaec-account/Cargo.toml
       - name: Use the runner-provided Chrome browser
         run: google-chrome --version
       - run: PAINT_TEST_PRODUCTION=1 PAINT_TEST_BROWSER_CHANNEL=chrome pnpm test:ui
@@ -86,9 +89,10 @@ jobs:
               rm -rf "$build"/v8 "$build"/v8-* "$profile"/.fingerprint/v8-*
             fi
           done
+      # The credential store of the account (keyring) builds against D-Bus.
       - name: Test the Rust of the app and paint-cli
         if: runner.os == 'Linux'
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        run: sudo apt-get install -y libdbus-1-dev && cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Import optional Windows signing certificate
         if: runner.os == 'Windows'
         shell: pwsh
@@ -125,6 +129,9 @@ jobs:
             security list-keychains -d user -s "$RUNNER_TEMP/paint.keychain-db" login.keychain-db
             rm "$RUNNER_TEMP/paint.p12"
           fi
+      - name: Keep the display libraries of the computer out of the AppImage
+        if: runner.os == 'Linux'
+        run: echo "LINUXDEPLOY_EXCLUDED_LIBRARIES=$(bash scripts/check-appimage.sh --excluded)" >> "$GITHUB_ENV"
       - name: Native build
         shell: bash
         env:
@@ -146,6 +153,15 @@ jobs:
           else
             pnpm tauri build --bundles '${{ matrix.bundles }}'
           fi
+      - name: Start the AppImage as OpenAEC Linux does
+        if: runner.os == 'Linux'
+        run: bash scripts/check-appimage.sh src-tauri/target/release/bundle/appimage/*.AppImage appimage-check
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: appimage-check
+          path: appimage-check/
+          if-no-files-found: ignore
       # paint-cli does what every OpenAEC tool promises (openaec/GIDS.md). --app is left out: it would open the app on a screen.
       - name: Check paint-cli with check_tool.py
         shell: bash

@@ -10,6 +10,8 @@
     "openaec/check/check_ifcx_lossless.py": "a73e2303500531173399eaf7bfa64b1d6aafe0c468473724e3717749b1f4e5ef",
     "openaec/check/check_tool.py": "b6322d7ff01c54cc333384c4dac905b14952696b6eceeaf584996e1f35dc4837",
     "openaec/check/shared.ifcx": "99cfe61fb6c3d8af36fc3a8f9362cd448f71954ac5895aa358a4feeb6f21d942",
+    "openaec/crates/openaec-account/Cargo.toml": "f2d40ff6959de711de5759bc5475bc3803c6fbf8e4bc4689a1c75a41d27c234a",
+    "openaec/crates/openaec-account/src/lib.rs": "57512b1f3dd9eea4cf678892f0d1cce64ef89f5f3c31b70ed30cdf29bdbabf62",
     "openaec/crates/openaec-command/Cargo.toml": "23907d6cf4e8645034df891ca5de3944c13bd31b44889300c9b89899a2b549cc",
     "openaec/crates/openaec-command/src/api.rs": "03f310dd1953f1f314fc18e2bd4d49d1e7388958af444cb0a6883f507ebcc50d",
     "openaec/crates/openaec-command/src/cli.rs": "84b47911e560b5ea5e6e4f0304f47e235021dee56ed9db44da7876807be73511",
