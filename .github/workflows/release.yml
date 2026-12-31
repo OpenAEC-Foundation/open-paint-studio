@@ -62,6 +62,8 @@ jobs:
 
           Controleer een download met \`SHA256SUMS\`. De Linux-pakketten en \`SHA256SUMS\` zijn ondertekend met de OpenPGP-sleutel van de OpenAEC Foundation (\`.asc\`), vingerafdruk \`${{ vars.OPENAEC_GPG_FINGERPRINT }}\`: \`gpg --import OpenAEC-release-key.asc\` en daarna \`gpg --verify <bestand>.asc <bestand>\`.
 
+          Privacy: de desktopapp verstuurt geen telemetrie. Zie [PRIVACY.md](https://github.com/OpenAEC-Foundation/open-paint-studio/blob/main/PRIVACY.md).
+
           ---
 
           ## 🇬🇧 English
@@ -76,6 +78,8 @@ jobs:
           - **Linux**: \`*_amd64.deb\` or \`*_amd64.AppImage\`
 
           Check a download against \`SHA256SUMS\`. The Linux packages and \`SHA256SUMS\` are signed with the OpenAEC Foundation OpenPGP key (\`.asc\`), fingerprint \`${{ vars.OPENAEC_GPG_FINGERPRINT }}\`: \`gpg --import OpenAEC-release-key.asc\`, then \`gpg --verify <file>.asc <file>\`.
+
+          Privacy: the desktop app sends no telemetry. See [PRIVACY.md](https://github.com/OpenAEC-Foundation/open-paint-studio/blob/main/PRIVACY.md).
           EOF
           gh release create "$TAG" --draft --verify-tag --title "OpenAEC Paint Studio $TAG" --notes-file notes.md
   desktop:
