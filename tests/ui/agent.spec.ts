@@ -336,7 +336,7 @@ test.describe('the person stays in charge', () => {
     await page.locator('.ribbon-tools').getByRole('button', { name: 'Lijn', exact: true }).click();
     const box = await surfaceBox(page);
     await page.mouse.move(box.x + 60, box.y + 80); await page.mouse.down(); await page.mouse.move(box.x + 300, box.y + 80, { steps: 4 });
-    const ticket = await send(page, 'canvas.background', { color: '#00ff00' });
+    await send(page, 'canvas.background', { color: '#00ff00' });
     await closeWindow(page); await page.waitForTimeout(800);
     expect(await destroyed(page)).toBe(false);
     await page.mouse.up();
