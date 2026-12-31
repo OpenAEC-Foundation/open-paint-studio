@@ -66,7 +66,11 @@ See [API](docs/API.md), [MCP](docs/MCP.md), and [builds and signing](docs/RELEAS
 
 ## SuperCloud workplace
 
-`pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image. `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
+`pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image (only in the SuperCloud web workplace; the desktop app does not connect to the SuperCloud). `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
+
+## Privacy
+
+The desktop app sends nothing about you or your drawings: no account, no telemetry, no update check. See [PRIVACY.md](PRIVACY.md) for the only network connections (the WebView2 download during installation, and a link you click). The SuperCloud section of [PRIVACY.md](PRIVACY.md) concerns the separate web build for the SuperCloud workplace; the desktop app does not connect to the SuperCloud.
 
 ## Style provenance
 

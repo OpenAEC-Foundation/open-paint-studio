@@ -2,6 +2,8 @@
 
 Paint runs as a tool in the workplace of the OpenAEC SuperCloud (issue #4). It follows the host contract in OpenAEC-Blueprint `docs/supercloud-koppeling.md` (route A): a static bundle in a sandboxed frame. Files come from and go to **Docs** through `window.openaecHost`; the assistant drives Paint through `window.__OPDS_APP__`.
 
+This is a separate web build (`pnpm build:platform`), not part of the desktop installers: those are built with `pnpm build`. The desktop app has no `window.openaecHost` and never installs `window.__OPDS_APP__`, so Docs and the assistant are not active there.
+
 Every file opens in its own tab. A file is open once: choosing it again brings its tab in front and takes the latest version from Docs, unless the tab has unsaved changes. The assistant works on the tab in front; when the user opens another tab or changes the drawing during an edit, that edit is refused (`bezig`).
 
 ## Build
@@ -49,6 +51,10 @@ The frame has an opaque origin, so there is no `localStorage` or IndexedDB. Sett
     - `docs_weigert` when the host says no.
 
 `paint_stand` also names the Docs file, its version and whether it has unsaved changes. Every change is one step in the history, so Ctrl+Z undoes it. All tools run in the browser, so none of them needs the `niet_in_browser` refusal.
+
+## Privacy
+
+In the workplace, files and assistant calls go only through the host: files through `openaecHost` to Docs, the assistant through `__OPDS_APP__`. Paint itself sends no data elsewhere. What the SuperCloud does with files and assistant calls falls under the SuperCloud's own terms. See [PRIVACY.md](../PRIVACY.md).
 
 ## The fake workplace (`tests/werkplek/`)
 
