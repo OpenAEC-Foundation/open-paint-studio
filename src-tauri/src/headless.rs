@@ -1,6 +1,7 @@
 //! The session without a window of paint-cli (src/bin): the one of the Blueprint, with `file.new` as the app does it. Only
 //! paint-cli has it, so the app itself does not carry the engine of the module (V8).
-use openaec_command::{Folders, Front, Host, Undone};
+use openaec_command::{link::CONTINUE, Folders, Front, Host, Undone};
+use openaec_paint_studio_lib::remote_paths;
 use openaec_paint_studio_lib::tool::{commands, APP};
 use openaec_session::{file, Module, Session, IFCX};
 use serde_json::{json, Map, Value};
@@ -31,11 +32,17 @@ pub fn session(module: Box<dyn Module>, folders: Folders, file: Option<&str>) ->
     let asked = Asked::default();
     asked.lock().map_err(|e| e.to_string())?.name = file.and_then(name);
     let module = Box::new(Paint { module, asked: asked.clone() });
+    let roots = assistant_roots(&folders);
     let session = Session::new(APP, commands(), module, folders, file);
     asked.lock().map_err(|e| e.to_string())?.clear();
     let session = session?;
     let as_opened = session.front().path.into_iter().collect();
-    Ok(Box::new(Headless { session, asked, as_opened }))
+    Ok(Box::new(Headless { session, asked, as_opened, roots }))
+}
+
+/// The folders of an assistant, or None for the person's own command line, which may go everywhere (src/remote_paths.rs).
+fn assistant_roots(folders: &Folders) -> Option<Vec<PathBuf>> {
+    (*folders != Folders::everywhere()).then(|| folders.read.iter().chain(&folders.write).cloned().collect())
 }
 
 /// What the session of paint-cli tells the module, besides the commands of the kit. Each is for one command, and gone after it.
@@ -145,9 +152,19 @@ struct Headless {
     /// new picture: saving one of them unchanged writes that same text again, so not one byte of the file changes. After a
     /// save with a picture the session compares with that one, so the next save has the picture too.
     as_opened: HashSet<PathBuf>,
+    /// An assistant gives no path to another computer; None for the person (src/remote_paths.rs).
+    roots: Option<Vec<PathBuf>>,
 }
 
 impl Headless {
+    /// Before anything touches the disk. CONTINUE comes from the app, with the file the person had open.
+    fn no_remote_paths(&self, id: &str, params: &Value) -> Result<(), String> {
+        match &self.roots {
+            Some(roots) if id != CONTINUE => remote_paths::check_params(params, roots),
+            _ => Ok(()),
+        }
+    }
+
     fn tell(&self, change: impl FnOnce(&mut Told)) -> Result<(), String> {
         change(&mut *self.asked.lock().map_err(|e| e.to_string())?);
         Ok(())
@@ -156,6 +173,7 @@ impl Headless {
 
 impl Host for Headless {
     fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
+        self.no_remote_paths(id, params)?;
         let canvas: Map<String, Value> = params.as_object().into_iter().flatten().filter(|(name, _)| *name != "discard").map(|(name, value)| (name.clone(), value.clone())).collect();
         let saving = matches!(id, "file.save" | "file.saveAs");
         // A file gets a new picture when something changed, or when it is another file. Saved unchanged, the drawing is
@@ -222,10 +240,16 @@ impl Host for Headless {
     }
 
     fn allow(&mut self, folders: Folders) {
+        self.roots = assistant_roots(&folders);
         self.session.allow(folders)
     }
 
     fn run_all(&mut self, calls: &[(&str, &Value)]) -> Option<Result<Vec<Value>, Undone>> {
+        for (at, (id, params)) in calls.iter().enumerate() {
+            if let Err(error) = self.no_remote_paths(id, params) {
+                return Some(Err(Undone { at: Some(at), error }));
+            }
+        }
         self.session.run_all(calls)
     }
 }
@@ -500,5 +524,22 @@ mod tests {
         host.execute("file.save", &json!({})).unwrap();
         assert_eq!(picture(&path), json!("picture of 1 objects"));
         _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_assistant_gives_no_path_to_another_computer() {
+        let mine = folder("remote");
+        let mut host = session(Box::new(Fake::default()), Folders::new(vec![mine.clone()], vec![mine.clone()]), None).unwrap();
+        for (id, path) in [("file.open", r"\\server\share\x.ifcx"), ("file.saveAs", "//server/share/x.ifcx"), ("file.export", r"\\?\UNC\server\share\x.png"), ("app.screenshot", r"\\.\pipe\x")] {
+            let refused = host.execute(id, &json!({ "path": path })).unwrap_err();
+            assert!(refused.contains("another computer"), "{id}: {refused}");
+        }
+        let calls = [("file.open", &json!({ "path": r"\\server\share\x.ifcx" }))];
+        assert!(matches!(host.run_all(&calls), Some(Err(Undone { at: Some(0), .. }))));
+        // The person's own command line goes everywhere; an assistant has the folders the person allowed, also a share.
+        // (Not tried on the disk: a test does not connect to another computer.)
+        assert_eq!(assistant_roots(&Folders::everywhere()), None);
+        let share = PathBuf::from(r"\\server\share");
+        assert_eq!(assistant_roots(&Folders::new(vec![share.clone()], vec![mine.clone()])), Some(vec![share, mine]));
     }
 }
