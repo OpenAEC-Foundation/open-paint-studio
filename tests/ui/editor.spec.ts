@@ -22,6 +22,21 @@ test('draw, undo/redo, export, transform and restore a local draft', async ({ pa
   await expect(page.getByText('Concept opgeslagen op dit apparaat', { exact: true })).toBeVisible();
   await page.reload(); await expect(page.locator('.dimension-pair > div').first()).toContainText('800'); await expect(page.locator('.history-item')).toHaveCount(1);
 });
+test('the File menu shows the app icon in every theme, the inspector footer keeps the Foundation symbol', async ({ page }) => {
+  await page.goto('/'); await expect(page.getByText('Concept opgeslagen op dit apparaat', { exact: true })).toBeVisible();
+  const icon = page.locator('.backstage header img'), footer = page.locator('.inspector-footer img');
+  for (const theme of ['light', 'dark', 'blueprint', 'high-contrast-dark', 'high-contrast-light']) {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click(); const settings = page.getByRole('dialog', { name: 'Instellingen' });
+    await settings.getByLabel('Thema', { exact: true }).selectOption(theme); await settings.getByRole('button', { name: 'Close' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-oa-theme', theme);
+    await page.locator('.ribbon-tabs').getByRole('button', { name: 'Bestand', exact: true }).click();
+    await expect(page.locator('.backstage header').getByRole('img', { name: 'Open Paint Studio' })).toBeVisible();
+    expect(await icon.getAttribute('src'), theme).toMatch(/(^|\/)app-icon\.svg$/);
+    expect(await icon.evaluate((img: HTMLImageElement) => ({ loaded: img.complete && img.naturalWidth > 0, content: getComputedStyle(img).content })), theme).toEqual({ loaded: true, content: 'normal' });
+    expect(await footer.getAttribute('src'), theme).toMatch(/brand\/openaec-symbol-transparent\.svg$/);
+    await page.locator('.backstage').getByRole('button', { name: 'Close' }).click(); await expect(page.locator('.backstage')).toHaveCount(0);
+  }
+});
 test('settings switch language and theme', async ({ page }) => {
   await page.goto('/'); await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const dialog = page.getByRole('dialog'); await dialog.getByLabel('Thema', { exact: true }).selectOption('dark'); await dialog.getByLabel('Taal', { exact: true }).selectOption('en');
