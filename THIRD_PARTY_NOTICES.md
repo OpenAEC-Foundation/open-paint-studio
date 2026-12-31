@@ -18,6 +18,6 @@ New Paint editor, shared document model, API, MCP and build/signing scripts are 
 
 `openaec/crates/openaec-huisstijl` (desktop app) is shared OpenAEC code from [OpenAEC-Blueprint](https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint), under LGPL-3.0-only, copied unchanged; the commit is in `openaec/taken-over.json`. The fonts in its `openaec/fonts` (Inter, Space Grotesk, JetBrains Mono) are vendored with the crate, under the SIL Open Font License 1.1, as above. They belong to its house style maker, which Paint does not use, so they are not linked into the desktop program. Its Rust dependencies (serde_yaml, ureq with rustls and webpki-roots) keep their own licenses; `src-tauri/Cargo.lock` has the exact versions.
 
-## Licence texts
+## License texts
 
 The full texts of the GNU Lesser General Public License 3.0 and the GNU General Public License 3.0, which LGPL-3.0 builds on, are in `openaec/LICENSE-LGPL-3.0` and `openaec/LICENSE-GPL-3.0`, unchanged from the Free Software Foundation. The desktop app installs them, with this file, in the `licenses` folder of its resources.

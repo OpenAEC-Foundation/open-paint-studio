@@ -51,16 +51,16 @@ async function desktop(page: Page, start: Partial<Mock> = {}) {
 const mock = <T>(page: Page, change: (state: Mock) => T) => page.evaluate(`(${change.toString()})(window.huisstijlMock)`) as Promise<T>;
 const calls = (page: Page) => mock(page, state => state.calls.map(call => call.command));
 
-/** OpenAEC everywhere: the palette of the app, no colours of a company and no logo. Only the desktop app has Logo invoegen. */
-async function openaec(page: Page, desktopApp = true) {
+/** OpenAEC everywhere: the palette of the app, no colours of a company and no logo, so no Logo invoegen either. */
+async function openaec(page: Page) {
   await expect(status(page)).toHaveText('Huisstijl: OpenAEC');
   await expect(page.locator('.palette button')).toHaveCount(30);
   await expect(page.locator('.brand-palette')).toHaveCount(0);
-  if (desktopApp) await expect(insertLogo(page)).toBeDisabled(); else await expect(insertLogo(page)).toHaveCount(0);
+  await expect(insertLogo(page)).toHaveCount(0);
 }
 
 test('in the browser the house style is OpenAEC, and cannot be chosen', async ({ page }) => {
-  await page.goto('/'); await saved(page); await openaec(page, false);
+  await page.goto('/'); await saved(page); await openaec(page);
   await status(page).click(); await expect(dialog(page)).toBeVisible();
   await expect(dialog(page).locator('.huisstijl-details')).toContainText('OpenAEC'); await expect(dialog(page).locator('.huisstijl-details')).toContainText('Ingebouwd in de app');
   await expect(dialog(page)).toContainText('De huisstijl kies je in de desktop-app.');
@@ -185,6 +185,14 @@ test.describe('desktop app', () => {
     // Filled to its edges: the drawing is not squeezed into part of the object.
     await expect.poll(() => color(page, width - margin - 3, height - margin - 3)).toEqual(rose);
     await expect.poll(() => color(page, width - margin - 0.18 * width + 3, height - margin - 0.045 * width + 3)).toEqual(rose);
+  });
+
+  test.describe('at 1280 × 800', () => {
+    test.use({ viewport: { width: 1280, height: 800 } });
+    test('without a house style the ribbon of the desktop app fits, as in the browser', async ({ page }) => {
+      await desktop(page); await openaec(page);
+      expect(await page.locator('.paint-ribbon').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    });
   });
 
   test.describe('at 1440 × 900', () => {
