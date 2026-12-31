@@ -8,7 +8,7 @@ import { operationBounds, transformedOperation, withFills } from '../../shared/g
 import { documentSvg } from '../../shared/svg.js';
 import { filterDocument, fixFills, flatten, recolorFill, transformDocument, type Render, type TransformAction } from '../documentCommands.js';
 import { openProject } from '../project.js';
-import list from './commands.json';
+import list from './commands.json' with { type: 'json' };
 
 export type Params = Record<string, unknown>;
 export type Font = 'sans-serif' | 'serif' | 'monospace';
