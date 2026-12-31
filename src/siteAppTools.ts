@@ -7,9 +7,9 @@
  * A refusal is an Error with a short code; a value is plain JSON.
  */
 import { z } from 'zod';
-import { colorSchema, documentSchema, newDocument, operationSchema, type Operation, type PaintDocument } from '../shared/document';
-import { operationBounds, transformedOperation, withFills } from '../shared/geometry';
-import { filterDocument, flatten, recolorFill, transformDocument, type Render, type TransformAction } from './documentCommands';
+import { colorSchema, documentSchema, newDocument, operationSchema, type Operation, type PaintDocument } from '../shared/document.js';
+import { operationBounds, transformedOperation, withFills } from '../shared/geometry.js';
+import { filterDocument, flatten, recolorFill, transformDocument, type Render, type TransformAction } from './documentCommands.js';
 
 export interface PaintHost {
   document(): PaintDocument;
@@ -107,6 +107,10 @@ const descriptions: Record<ToolName, string> = {
 
 /** The tools that only read; every other tool changes the drawing. */
 const readOnlyTools: ToolName[] = ['paint_stand', 'paint_lagen', 'paint_vastleggen'];
+/** The argument schemas and the read-only tools, for the API service (services/cloud-tools.ts). */
+export type SiteAppToolName = ToolName;
+export const siteAppToolSchemas = schemas;
+export const siteAppReadOnlyTools: readonly SiteAppToolName[] = readOnlyTools;
 
 export const siteAppToolDefinitions: SiteAppToolDefinition[] = (Object.keys(schemas) as ToolName[]).map(name => {
   const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(schemas[name], { io: 'input' }) as Record<string, unknown>;

@@ -15,6 +15,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "api": "tsx services/api.ts",
     "mcp": "tsx services/mcp.ts",
+    "cloud": "tsx services/cloud.ts",
     "test": "tsx --test tests/*.test.ts",
     "test:ui": "playwright test",
     "test:werkplek": "playwright test -c playwright.werkplek.config.ts",

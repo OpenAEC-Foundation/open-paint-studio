@@ -1,5 +1,7 @@
 # Paint API v1
 
+This is the local desktop API. For Paint as an API service in the SuperCloud, see [cloud API](cloud-api.md).
+
 Local, authenticated HTTP API. Start with `pnpm api` or `node dist-services/services/api.js`.
 
 Defaults: `127.0.0.1:47831`, workspace `.paint-data/` relative to the repository, with documents persisted atomically as JSON. Override `PAINT_DATA_DIR`, `PAINT_API_PORT` or `PAINT_API_TOKEN` (at least 32 characters). The editor currently connects to the default port; MCP can use `PAINT_API_URL`. Do not expose the service through a public proxy.
