@@ -17,8 +17,8 @@ concurrency:
 defaults:
   run:
     shell: bash
+# GH_TOKEN is set only on the steps that call gh, so the installer that the Windows job runs does not inherit it.
 env:
-  GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
 jobs:
   release:
@@ -30,6 +30,7 @@ jobs:
       - name: Find the release
         id: release
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
@@ -52,6 +53,8 @@ jobs:
       TAG: ${{ needs.release.outputs.tag }}
     steps:
       - name: Download the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Everything SHA256SUMS lists, so the checksums cover the Windows and macOS installers too.
@@ -108,6 +111,8 @@ jobs:
       TAG: ${{ needs.release.outputs.tag }}
     steps:
       - name: Download the published installer
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: gh release download "$TAG" --dir release --pattern '*-setup.exe'
       - name: Check the Windows signatures
         shell: pwsh
@@ -167,6 +172,8 @@ jobs:
       TAG: ${{ needs.release.outputs.tag }}
     steps:
       - name: Download the published disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: gh release download "$TAG" --dir release --pattern '*.dmg'
       - name: Check the macOS signature and notarization
         run: |

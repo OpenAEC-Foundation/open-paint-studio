@@ -38,6 +38,15 @@ test('the check runs on publication and by hand, and can only read', () => {
   assert.doesNotMatch(workflow, /: write\b|secrets\.|gh release (upload|create|edit|delete)/);
 });
 
+test('only the steps that call gh get the token', () => {
+  // The Windows job runs the downloaded installer, which must not inherit it.
+  assert.doesNotMatch(workflow.slice(0, workflow.indexOf('\njobs:')), /github\.token/);
+  const steps = workflow.split(/^      - (?=name: )/m).slice(1);
+  assert.equal(steps.length, 7);
+  for (const step of steps) assert.equal(/GH_TOKEN: \$\{\{ github\.token \}\}/.test(step), /\bgh release /.test(step), step.split('\n')[0]);
+  assert.equal(workflow.match(/github\.token/g)!.length, 4);
+});
+
 test('no expression is pasted into a script, and the tag must look like a release tag', () => {
   // ${{ }} inside run: is replaced before the shell reads it, so a crafted tag would run as code.
   lines.forEach((line, i) => {
@@ -76,6 +85,22 @@ function findBash(): string | undefined {
 }
 const bash = findBash();
 const gpg = bash && spawnSync(bash, ['-c', 'gpg --version'], { encoding: 'utf8' }).status === 0;
+const powershell = ['pwsh', 'powershell'].find(exe => spawnSync(exe, ['-NoProfile', '-Command', 'exit 0']).status === 0);
+
+test('the Windows script parses without errors', { skip: !powershell && 'needs PowerShell' }, () => {
+  const parse = '$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($env:CHECK, [ref]$null, [ref]$errors); $errors | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }; "errors: $($errors.Count)"';
+  const count = (text: string) => spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-Command', parse], { encoding: 'utf8', env: { ...process.env, CHECK: text }, timeout: 60000 }).stdout.trim();
+  const check = script('Check the Windows signatures');
+  assert.equal(count(check), 'errors: 0');
+  assert.doesNotMatch(count(`${check}\nif (`), /errors: 0$/, 'a broken script is noticed');
+});
+
+test('the macOS and Linux scripts parse without errors', { skip: !bash && 'needs bash' }, () => {
+  for (const step of ['Find the release', 'Check the OpenPGP signatures and checksums', 'Check the macOS signature and notarization']) {
+    const result = spawnSync(bash!, ['-n'], { encoding: 'utf8', input: script(step), timeout: 60000 });
+    assert.equal(result.status, 0, `${step}: ${result.stderr}`);
+  }
+});
 
 // A release with throwaway keys, checked by the workflow's own script: once intact and then with one thing wrong each time.
 const fixture = String.raw`

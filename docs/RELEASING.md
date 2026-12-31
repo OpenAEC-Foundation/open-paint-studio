@@ -66,7 +66,7 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --check --ignore-missing SHA
 
 ### Checking the published downloads
 
-`release.yml` checks its own build output before the upload. `.github/workflows/verify-release.yml` downloads the files from the published release, as a user would, and checks those. It starts when a release is published. To run it by hand, for the latest release or for a given tag:
+`release.yml` checks its own build output before the upload. `.github/workflows/verify-release.yml` downloads the files from the published release, as a user would, and checks those. It starts when a release is published, but only if the release's tag contains this workflow file; check older releases by hand. To run it by hand, for the latest release or for a given tag:
 
 ```sh
 gh workflow run verify-release.yml
