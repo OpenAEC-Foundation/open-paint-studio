@@ -1,5 +1,6 @@
 mod account;
 mod document;
+mod environment;
 mod huisstijl;
 mod launch;
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
@@ -24,12 +25,14 @@ fn read_launch_file(app: tauri::AppHandle, files: tauri::State<'_, OpenFiles>) -
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let paths = launch::launch_paths(std::env::args_os().skip(1));
+    environment::prepare();
+    let paths = launch::launch_paths(std::env::args_os().skip(1), &environment::start_folders());
     tauri::Builder::default()
         .manage(OpenFiles(Mutex::new(paths.into())))
         .manage(account::SigningIn::default())
         .invoke_handler(tauri::generate_handler![launch_file, read_launch_file, document::read_document, document::save_document, huisstijl::huisstijl_status, huisstijl::huisstijl_open_folder, huisstijl::huisstijl_clear, huisstijl::huisstijl_logo,
             account::account_status, account::account_sign_in, account::account_cancel, account::account_sign_out, huisstijl::huisstijl_trade_names, huisstijl::huisstijl_fetch])
+        .plugin(environment::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::default().build())

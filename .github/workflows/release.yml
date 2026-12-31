@@ -176,6 +176,9 @@ jobs:
             test -n "${!name}" || { echo "The organisation signing secret $name is not available to this repository"; exit 1; }
           done
           printf '%s' "$APPLE_API_KEY_CONTENT" > "$RUNNER_TEMP/apple-api-key.p8"
+      - name: Keep the display libraries of the computer out of the AppImage
+        if: runner.os == 'Linux'
+        run: echo "LINUXDEPLOY_EXCLUDED_LIBRARIES=$(bash scripts/check-appimage.sh --excluded)" >> "$GITHUB_ENV"
       - name: Native build
         shell: bash
         env:
@@ -202,6 +205,15 @@ jobs:
             args+=(--config native-signing.json)
           fi
           pnpm tauri build "${args[@]}"
+      - name: Start the AppImage as OpenAEC Linux does
+        if: runner.os == 'Linux'
+        run: bash scripts/check-appimage.sh src-tauri/target/release/bundle/appimage/*.AppImage appimage-check
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: appimage-check
+          path: appimage-check/
+          if-no-files-found: ignore
       - name: Check the Windows signatures
         if: runner.os == 'Windows'
         shell: pwsh
@@ -291,6 +303,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: gh release upload "$TAG" release-assets/* --clobber
+      - name: Add the memory use at rest to the release notes
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A rerun replaces the line. --tag: without it a draft could lose its tag.
+          gh release view "$TAG" --json body --jq .body | sed '/<!-- memory-at-rest -->/,$d' > notes.md
+          { echo '<!-- memory-at-rest -->'; cat appimage-check/memory.txt; } >> notes.md
+          gh release edit "$TAG" --tag "$TAG" --notes-file notes.md
   checksums:
     needs: desktop
     runs-on: ubuntu-24.04

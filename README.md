@@ -73,6 +73,19 @@ The same image tools also run as a service for apps, scripts and AI agents of a 
 
 `pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image (only in the SuperCloud web workplace; the desktop app only connects to the SuperCloud to fetch a house style). `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
 
+## OpenAEC Linux and managed mode
+
+The AppImage also runs in OpenAEC Linux, the Linux environment that the OpenAEC SuperCloud streams to the browser, and in any other container: extracted (`--appimage-extract`, then `squashfs-root/AppRun [file]`), without FUSE, a graphics card, an X server, a system tray, notifications or a keyring, under a small Wayland compositor. `scripts/check-appimage.sh` starts it that way for every build and before a release, with a screenshot, and measures the memory at rest for the release notes.
+
+| Variable | What it does |
+| --- | --- |
+| `OPENAEC_BEHEERD=1` | Managed mode: whoever manages the environment decides the version. No update check, update message or download. Paint has no updater yet; one that comes has to ask `updates_allowed()` in `src-tauri/src/environment.rs` first. |
+| `OPENAEC_MAP` | An existing folder, for example `/openaec`. The dialogs to open and save start there; a drawing that has a file keeps the folder of that file. |
+
+On Linux, `SIGTERM` (logging out, `docker stop`) gives Paint at most 5 seconds to write the drafts of the open drawings; then it stops, with exit code 0. The next start brings them back when it has the same home folder. Send the signal to Paint itself, not to the WebKit processes it started. Without a graphics card (no `/dev/dri/renderD*`) the AppImage sets `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_DISABLE_COMPOSITING_MODE` and `LIBGL_ALWAYS_SOFTWARE`, unless they are set already.
+
+Network: Paint makes no connection until you sign in with your OpenAEC account, in managed mode or not, and sends no telemetry. When you are signed in, in Paint or in another OpenAEC tool on that computer, opening the house style window contacts the OpenAEC cloud and your environment. Only a click on the OpenAEC-Blueprint link in Settings opens a website, and only **Automation → Connect API** connects, to `127.0.0.1:47831` on the same computer. The link for an AI assistant (`OPENAEC_MCP_POORT` and `OPENAEC_MCP_GEHEIM`) is not there yet; it is part of [#22](https://github.com/OpenAEC-Foundation/open-paint-studio/issues/22).
+
 ## Privacy
 
 The desktop app never sends your drawings: no telemetry, no update check, and no account needed. Its only network connections, described in [PRIVACY.md](PRIVACY.md):
