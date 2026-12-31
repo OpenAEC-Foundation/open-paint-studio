@@ -561,6 +561,10 @@ mod tests {
             let refused = host.execute(id, &json!({ "path": path })).unwrap_err();
             assert!(refused.contains("another computer"), "{id}: {refused}");
         }
+        // Up from C: into the device namespace, or up out of the folder: the text says enough.
+        for path in ["//?/C:/../UNC/server/share/x.ifcx".to_string(), format!("{}/../x.ifcx", mine.display())] {
+            assert!(host.execute("file.open", &json!({ "path": path })).unwrap_err().contains("folders the person allowed"), "{path}");
+        }
         let calls = [("file.open", &json!({ "path": r"\\server\share\x.ifcx" }))];
         assert!(matches!(host.run_all(&calls), Some(Err(Undone { at: Some(0), .. }))));
         // The person's own command line goes everywhere; an assistant has the folders the person allowed, also a share.

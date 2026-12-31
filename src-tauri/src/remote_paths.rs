@@ -11,28 +11,40 @@ fn plain(path: &str) -> String {
     path.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
-/// A path to another computer, or into the device namespace through which one can be reached: `\\server\share`,
-/// `//server/share`, mixed slashes, `\\?\UNC\…`, `\\.\…`, `\??\…`. `\\?\C:\…` is only a long way to write a local path.
+/// A path to another computer, or into the device namespace through which one can be reached: every path that starts
+/// with two slashes of either kind (`\\server\share`, `//server/share`, `\\?\UNC\…`, `\\.\…`, `//?/…`) and `\??\…`.
+/// Only `\\?\C:\…`, written with backslashes, is a local path: Windows takes it as it is. `//?/C:/../UNC/…` it does not:
+/// it reads the `..` and so ends up in `\\?\UNC\…`.
 pub fn remote(path: &str) -> bool {
-    let path = plain(path);
-    if path.starts_with(r"\??\") {
+    let path = path.trim_start();
+    let slash = |at: usize| path.as_bytes().get(at).is_some_and(|c| matches!(c, b'/' | b'\\'));
+    if slash(0) && path.get(1..3) == Some("??") && slash(3) {
         return true;
     }
-    match path.strip_prefix(r"\\?\") {
-        Some(rest) => !(rest.len() >= 2 && rest.as_bytes()[0].is_ascii_alphabetic() && rest.as_bytes()[1] == b':'),
-        None => path.starts_with(r"\\"),
+    if !(slash(0) && slash(1)) {
+        return false;
     }
+    let drive = path.strip_prefix(r"\\?\").map(str::as_bytes);
+    !drive.is_some_and(|d| d.len() >= 3 && d[0].is_ascii_alphabetic() && d[1] == b':' && d[2] == b'\\')
 }
 
-/// Whether `path` is in one of `roots` by its text alone, without `..`.
+/// Whether the path goes up a folder: `..` between slashes of either kind, also as Windows reads `.. ` or `...`, of which
+/// it drops the dots and spaces at the end. An assistant gives the whole path, so it never needs it.
+pub fn climbs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| part.matches('.').count() >= 2 && part.chars().all(|c| c == '.' || c == ' '))
+}
+
+/// Whether `path`, which does not climb, is in one of `roots` by its text alone.
 fn within(path: &str, roots: &[PathBuf]) -> bool {
     let path = plain(path);
-    !path.split('\\').any(|part| part == "..")
-        && roots.iter().map(|root| plain(&root.to_string_lossy())).any(|root| !root.is_empty() && path.starts_with(&format!("{root}\\")))
+    roots.iter().map(|root| plain(&root.to_string_lossy())).any(|root| !root.is_empty() && path.starts_with(&format!("{root}\\")))
 }
 
 /// Refuse a path to another computer, unless it is in a folder on a share that the person allowed.
 pub fn check(path: &str, roots: &[PathBuf]) -> Result<(), String> {
+    if climbs(path) {
+        return Err(format!("{}: an assistant gives the whole path, without `..`, in the folders the person allowed.", path.trim()));
+    }
     if remote(path) && !within(path, roots) {
         return Err(format!("{}: an assistant may not use a path to another computer or a device. Give a path in the folders the person allowed.", path.trim()));
     }
@@ -82,8 +94,8 @@ fn refused(command: &str, args: &serde_json::Value, roots: impl FnOnce() -> Vec<
         return Ok(());
     }
     let path = args["path"].as_str().unwrap_or_default();
-    // The file the person opened, saved where it is: that may be on a share.
-    let own = command == "document_save" && args["chosen"] == true && args["opened"]["path"].as_str().is_some_and(|opened| plain(opened) == plain(path));
+    // The file the person opened, saved where it is: that may be on a share. Exactly that path, and one that does not climb.
+    let own = command == "document_save" && args["chosen"] == true && !climbs(path) && args["opened"]["path"].as_str() == Some(path);
     if own { Ok(()) } else { check(path, &roots()) }
 }
 
@@ -106,13 +118,29 @@ mod tests {
             r"\??\UNC\server\share",
             r"\\?\GLOBALROOT\Device\Mup\server\share",
             r"  \\server\share",
+            // Windows reads `..` in these, from C: into the device namespace.
+            "//?/C:/../UNC/srv/share/x.png",
+            r"/\?\C:\..\UNC\srv\share\x.png",
+            r"\/?/c:/x/../../UNC/srv/share",
+            "//?/C:/x.png",
+            r"\\?\C:",
+            r"\\?\C:/x.png",
+            "/??/C:/x",
         ] {
             assert!(remote(path), "{path}");
             assert!(check(path, &[]).is_err(), "{path}");
         }
-        for path in [r"C:\Users\a\x.png", "C:/Users/a/x.png", r"\\?\C:\Users\a\x.png", "/home/a/x.png", r"\Users\a", "x.png", ""] {
-            assert!(!remote(path), "{path}");
+        for path in [r"C:\Users\a\x.png", "C:/Users/a/x.png", r"\\?\C:\Users\a\x.png", "/home/a/x.png", r"\Users\a", "x.png", "", "a..b.png", ".hidden/x.png", r"C:\a\.\x.png"] {
+            assert!(!remote(path) && !climbs(path), "{path}");
             assert!(check(path, &[]).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_assistant_does_not_climb() {
+        for path in [r"C:\a\..\x.png", "C:/a/../x.png", r"C:\a/..\x.png", r"C:\a\.. \x.png", r"C:\a\...\x.png", r"C:\a\. .\x.png", "/home/a/../../etc/x", r"\\?\C:\a\..\x.png", "..", r"C:\a\..  "] {
+            assert!(climbs(path), "{path}");
+            assert!(check(path, &[PathBuf::from(r"C:\")]).unwrap_err().contains("folders"), "{path}");
         }
     }
 
@@ -121,7 +149,7 @@ mod tests {
         let roots = [PathBuf::from(r"\\nas\drawings\"), PathBuf::from(r"C:\Users\a\Documents")];
         assert!(check(r"\\nas\drawings\plan.png", &roots).is_ok());
         assert!(check("//NAS/Drawings/sub/plan.png", &roots).is_ok());
-        for path in [r"\\nas\drawings", r"\\nas\drawings2\plan.png", r"\\nas\drawings\..\secret\x.png", r"\\evil\drawings\x.png", r"\\?\UNC\nas\drawings\x.png"] {
+        for path in [r"\\nas\drawings", r"\\nas\drawings2\plan.png", r"\\nas\drawings\..\secret\x.png", r"\\nas\drawings\.. \secret\x.png", "//nas/drawings/x/../../other/x.png", r"\\evil\drawings\x.png", r"\\?\UNC\nas\drawings\x.png"] {
             assert!(check(path, &roots).is_err(), "{path}");
         }
     }
@@ -153,10 +181,17 @@ mod tests {
         }
         assert!(refused("huisstijl_logo", &json!({ "path": bad, "assistant": true }), none).is_ok());
         // The person opened it on the share: an assistant may save it there, not elsewhere on it.
-        let own = json!({ "path": bad, "assistant": true, "chosen": true, "opened": { "path": "//SERVER/share/x.ifcx" } });
+        let own = json!({ "path": bad, "assistant": true, "chosen": true, "opened": { "path": bad } });
         assert!(refused("document_save", &own, none).is_ok());
         assert!(refused("document_save", &json!({ "path": r"\\server\share\y.ifcx", "assistant": true, "chosen": true, "opened": { "path": bad } }), none).is_err());
         assert!(refused("document_save", &json!({ "path": bad, "assistant": true, "chosen": false, "opened": { "path": bad } }), none).is_err());
+        // Another spelling of the same file is not the same path; one that climbs never is.
+        assert!(refused("document_save", &json!({ "path": "//server/share/x.ifcx", "assistant": true, "chosen": true, "opened": { "path": bad } }), none).is_err());
+        let around = "//?/C:/../UNC/server/share/x.ifcx";
+        assert!(refused("document_save", &json!({ "path": around, "assistant": true, "chosen": true, "opened": { "path": around } }), none).is_err());
+        for path in [around, r"C:\a\..\x.png"] {
+            assert!(refused("host_write", &json!({ "path": path, "assistant": true }), || vec![PathBuf::from(r"C:\")]).is_err(), "{path}");
+        }
         assert!(refused("host_read", &json!({ "path": bad, "assistant": true }), || vec![PathBuf::from(r"\\server\share")]).is_ok());
     }
 }

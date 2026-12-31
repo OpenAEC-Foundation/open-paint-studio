@@ -140,7 +140,7 @@ That `canvaskit.wasm` (`bin/full`, built by Skia's `modules/canvaskit/compile.sh
 - **zlib** 1.3.0.1 of Chromium, under the zlib license; copyright 1995-2022 Jean-loup Gailly and Mark Adler.
 - **Brotli**, which reads WOFF2 fonts in FreeType, MIT; copyright 2009, 2010, 2013-2016 the Brotli Authors.
 - The font **Noto Mono** (Regular), copyright 2007 Google Inc., under the SIL Open Font License 1.1 (the same license as in `public/licenses/Liberation-OFL.txt`).
-- From Emscripten, which compiled it: its runtime, musl libc (MIT), and libc++, libc++abi and compiler-rt (Apache-2.0 with LLVM exception).
+- From **Emscripten** 4.0.7, which compiled it: its runtime (MIT, or the University of Illinois/NCSA Open Source License) and musl libc (MIT; copyright 2005-2020 Rich Felker, et al.), with their texts in the same file; and libc++, libc++abi and compiler-rt (Apache-2.0 with LLVM exception).
 
 - **fflate** 0.8.4, MIT, from its `LICENSE`:
 
