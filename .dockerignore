@@ -1,0 +1,16 @@
+.git
+**/node_modules
+dist*
+src-tauri/target
+src-tauri/gen
+tests/saver/target
+openaec/crates/*/target
+.paint-data
+test-results
+playwright-report
+**/.env*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+native-signing.json
