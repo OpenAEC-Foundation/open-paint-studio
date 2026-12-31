@@ -14,8 +14,9 @@ export interface Bridge {
   /** A command of the module on the drawing in front, as one step in the undo of Paint. */
   run(id: string, params: Params): Promise<unknown>;
   mayDrop(): Promise<boolean>;
-  /** Before an assistant goes on: the text being typed and the fills that are coming. */
-  before(): Promise<unknown>;
+  /** Before a command of an assistant (`id`): waits until Paint is ready for it, then puts in the text being typed and the
+   * fills that are coming. Throws, in English, when the person is busy with something that cannot wait. */
+  before(id: string): Promise<unknown>;
   say(message: string, wrong: boolean, about?: About): void;
 }
 
@@ -25,6 +26,12 @@ export const changesDrawing = (id: string) => moduleCommands.has(id) && byId.get
 /** These went into the drawing at once, without waiting for the text being typed or a fill, and without showing that Paint
  * is busy. They still do. */
 export const atOnce: ReadonlySet<string> = new Set(['canvas.background', 'canvas.clear']);
+
+/** A command of the module found the drawing changed by the time it was done, so nothing was done. The person hears it from
+ * Paint itself (changedMeanwhile), and for them it counts as done, as it always did; an assistant gets this message. */
+export class ChangedMeanwhile extends Error {
+  constructor() { super('The drawing changed while this was being done, so nothing was done. Look again and try again.'); }
+}
 
 /** What the session says in English, in the words of the app. */
 export const aboutLabels: Record<About, Label> = { merged: 'savedMerged', clash: 'saveClash', tab: 'otherTabInFront', unsaved: 'unsavedFirst' };
@@ -66,7 +73,7 @@ export function startPaintSession(window: () => Bridge): Promise<void> {
     name: () => bridge().name(),
     tabs: false,
     mayDrop: () => bridge().mayDrop(),
-    before: () => bridge().before(),
+    before: id => bridge().before(id),
     say: (message, wrong, about) => bridge().say(message, wrong, about),
   });
 }

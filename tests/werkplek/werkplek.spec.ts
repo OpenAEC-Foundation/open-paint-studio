@@ -69,7 +69,7 @@ test('starts in the sandbox without errors, opens the file from Docs and takes t
   await expect(app.locator('.workspace-label')).toHaveText('Docs');
   // The logo and the foundation symbol load from relative paths (issue #4: the logo did not load).
   for (const img of await app.locator('img').all()) expect(await img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), await img.getAttribute('src') ?? '').toBe(true);
-  // No draft in the workplace, no message about it, and no automation tab that calls a local API.
+  // No draft in the workplace, no message about it, and nothing of the desktop app: no automation tab, no link for AI.
   await expect(app.getByText(/Draft could not be saved|Concept opslaan mislukt/)).toHaveCount(0);
   await expect(app.locator('.ribbon-tabs')).not.toContainText('Automation');
   await expect(app.locator('.ribbon-tabs')).toContainText('Home');

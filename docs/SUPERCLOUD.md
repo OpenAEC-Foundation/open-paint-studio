@@ -17,7 +17,7 @@ pnpm test:werkplek       # the bundle in a fake workplace (see below)
 
 - `base: './'`, so the bundle runs from any path. Public files go through `publicAsset()` (`src/supercloud/platform.ts`).
 - `mcp-tools.json` is written next to the bundle. It lists the assistant tools, and `"bevestigen": true` marks the tools that change something.
-- `__OPENAEC_PLATFORM__` is true. It turns off what cannot work in the frame: the local draft (IndexedDB), the Automation tab with the local API, and the link to the website. It also starts zod in `jitless` mode, because the CSP forbids eval.
+- `__OPENAEC_PLATFORM__` is true. It turns off what cannot work in the frame: the local draft (IndexedDB), the link for AI assistants on the desktop (`paint-cli`, [CLI](CLI.md)), and the link to the website. It also starts zod in `jitless` mode, because the CSP forbids eval.
 
 The tools come from `src/siteAppTools.ts`. Run `pnpm tools:manifest` after you change a tool, so that `src/supercloud/mcp-tools.json` matches; a unit test fails if they differ.
 
@@ -92,5 +92,5 @@ node tests/werkplek/server.mjs   # open http://localhost:49332, then in the cons
 - **Versions:** opening an older version through Paint's own UI. The host offers `versions()`; Paint uses only the newest version.
 - **Settings:** host settings (`settings`) are optional and not used.
 - **Formats with a worker:** HEIC, TIFF, RAW and the like use the ImageMagick worker. In an opaque-origin frame a module worker from the bundle origin needs a shim from the host. PNG, JPEG, WebP, SVG and GIF use the browser's own decoders and work without it.
-- **Desktop MCP:** the desktop MCP server (`services/mcp.ts`, through the local API) and the browser tools are separate code.
+- **Desktop MCP:** the MCP server of the desktop app (`paint-cli mcp`, [CLI](CLI.md)) runs the commands of `src/module`; the browser tools of the workplace are separate code.
 - **Real SuperCloud:** acceptance in a real SuperCloud workplace is still to do.

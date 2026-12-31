@@ -2,6 +2,10 @@
 # Only what is about the screen itself, or "not yet: ...". Each line is "<file>: <handler> # <reason>".
 
 # Components
+src/components/AiDialog.tsx: () => void copy(text, what) # copies text to the clipboard
+src/components/AiDialog.tsx: () => void choose(which) # what assistants may do is the person's choice only (agent_settings); no assistant may change it
+src/components/AiDialog.tsx: e => void change({ allow: e.target.checked }) # what assistants may do is the person's choice only (agent_settings); no assistant may change it
+src/components/AiDialog.tsx: e => void change({ whenAppClosed: e.target.value as AgentSettings['whenAppClosed'] }) # what assistants may do is the person's choice only (agent_settings); no assistant may change it
 src/components/Dialog.tsx: close # closes the window
 src/components/Drawer.tsx: close # closes the panel
 src/components/Drawer.tsx: event => { if (event.key !== 'Tab') return; // Round and round in the panel, not on to the page behind it. const buttons # moves the focus round in the panel
@@ -24,7 +28,6 @@ src/App.tsx: ()=>void exportAs('svg') # not yet: Paint's own export (save window
 src/App.tsx: ()=>void exportAs('ifcx') # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
 src/App.tsx: ()=>void exportAs('ifcxb') # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
 src/App.tsx: ()=>void insertLogo() # not yet: the logo of the house style needs a command of its own
-src/App.tsx: () => token ? void apiAction('push') : setModal('api') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own
 src/App.tsx: event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); } # closes the File panel once one of its buttons is used
 src/App.tsx: ()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);} # not yet: opening only projects needs file.open with a kind
 src/App.tsx: () => { void exportPng(); setFileOpen(false); } # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
@@ -32,11 +35,8 @@ src/App.tsx: ()=>void showFormats() # shows which formats Paint opens
 src/App.tsx: e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void applyText();}} # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)
 src/App.tsx: () => void applyText() # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)
 src/App.tsx: () => selectFromList(doc.operations.length - 1 - i) # not yet: picking an object in the layer list needs a command such as selection.object
-src/App.tsx: () => { setToast(''); toastAction.run(); } # not yet: the button in a message (Save as after a clash, Show changes, Open again) runs Paint's own action; it needs to give file.saveAs / file.open
+src/App.tsx: () => { setToast(''); toastAction.run(); } # the button in a message: Save as after a clash gives file.saveAs, Show changes gives file.open with the path (saveAgain, reopen); not yet: Open again brings a closed tab back, for which there is no command
 src/App.tsx: () => answer(false) # answers the question in Paint's own window
 src/App.tsx: () => answer(true) # answers the question in Paint's own window
 src/App.tsx: () => { if (docsHost) void pickDocsFile(docsHost, item.id); } # not yet: opens a file from Docs in the SuperCloud; file.open takes a path
 src/App.tsx: () => void openChosen() # not yet: opening only projects needs file.open with a kind
-src/App.tsx: () => void apiAction('list') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own
-src/App.tsx: () => void apiAction('push') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own
-src/App.tsx: () => void apiAction('pull') # not yet: the automation tab (API · MCP) sends and loads drawings; it needs commands of its own

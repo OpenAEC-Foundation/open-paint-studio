@@ -36,6 +36,11 @@ test('every command that needs the open app is carried out by it (onCommand)', (
   assert.deepEqual(missing, []);
 });
 
+test('the link for AI assistants carries out app.folders and app.screenshot (src/paintAgent.ts), as the kit does in startAgent', () => {
+  const agent = sources().find(({ name }) => name === 'src/paintAgent.ts')!.text;
+  for (const id of ['app.folders', 'app.screenshot']) assert.match(agent, new RegExp(String.raw`\bonCommand\(\s*'${id.replace('.', '\\.')}'`), id);
+});
+
 /** Python 3, wherever it is: PYTHON, the usual names, or the folder the installer of python.org uses on Windows. */
 function python(): string[] | null {
   const local = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Python') : '';

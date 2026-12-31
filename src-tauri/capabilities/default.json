@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Window controls and file writes approved through a save dialog.",
+  "description": "Window controls, closing after an assistant's command is done, and file writes approved through a save dialog.",
   "windows": [
     "main"
   ],
@@ -12,6 +12,7 @@
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
+    "core:window:allow-destroy",
     "dialog:allow-save",
     "dialog:allow-open",
     "fs:allow-write-file",
