@@ -199,18 +199,37 @@ export async function encodeRasterIfcx(document: string | object, binary = false
     if (blob.size > maxBytes) throw tooLarge(); // It could not be opened again.
     return blob;
   }
+  return new Blob([await ifcxbBytes(text) as BlobPart],{type:'application/octet-stream'});
+}
+/** The bytes of an .ifcxb of this text. Where there is no CompressionStream (the program without a window), fflate packs it. */
+export async function ifcxbBytes(text: string): Promise<Uint8Array> {
   const body = encodeBinary(text), bytes = new Uint8Array(body.length+3);
   bytes.set([0xd9,0xd9,0xf7]); bytes.set(body,3); // RFC 8949 self-described CBOR.
   if (bytes.length > maxBytes) throw tooLarge();
-  const compressed = await boundedBytes(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip')));
-  return new Blob([compressed as BlobPart],{type:'application/octet-stream'});
+  if (typeof CompressionStream === 'function' && typeof Blob === 'function') return boundedBytes(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip')));
+  // Loaded only here, so the web page does not carry it. No time in the header: the same drawing gives the same bytes.
+  const { gzipSync } = await import('fflate'), packed = gzipSync(bytes, { mtime: 0 });
+  if (packed.length > maxBytes) throw tooLarge();
+  return packed;
+}
+/** Unpacks gzip, at most maxBytes: a small file that unpacks to gigabytes is refused before it is there. */
+async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'function' && typeof Blob === 'function') return boundedBytes(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')));
+  const { Gunzip } = await import('fflate'), chunks: Uint8Array[] = [], step = 16_384;
+  let length = 0;
+  const unpack = new Gunzip(chunk => { length += chunk.length; if (length > maxBytes) throw tooLarge(); chunks.push(chunk); });
+  // A bit at a time: one step of 16 kB unpacks to at most about 16 MB.
+  for (let at = 0; at < bytes.length; at += step) unpack.push(bytes.subarray(at, at + step), at + step >= bytes.length);
+  const all = new Uint8Array(length); let offset = 0;
+  for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; }
+  return all;
 }
 
 /** The text of a file, exactly as it is: a number that goes through JavaScript can lose digits. */
 export async function textOfIfcx(input: Uint8Array): Promise<string> {
   if (input.length > maxBytes) throw tooLarge();
   let bytes = input;
-  if (bytes[0]===0x1f && bytes[1]===0x8b) bytes = await boundedBytes(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')));
+  if (bytes[0]===0x1f && bytes[1]===0x8b) bytes = await gunzip(bytes);
   return bytes[0]===0xd9 && bytes[1]===0xd9 && bytes[2]===0xf7
     ? jsonText(decode(bytes.subarray(3), {rejectDuplicateMapKeys:true}))
     : new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);

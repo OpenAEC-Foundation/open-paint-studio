@@ -124,6 +124,17 @@ jobs:
         shell: bash
         run: test -f src-tauri/WebView2Loader.dll || { echo 'src-tauri/WebView2Loader.dll is missing; the installer would lack the WebView2 loader'; exit 1; }
       - run: pnpm install --frozen-lockfile
+      # rust-cache keeps the crate v8 as built but drops the library its build script downloaded (gn_out), so linking
+      # paint-cli would fail. Then the crate is built again, and its build script downloads the library again.
+      - name: Bring back the V8 library of paint-cli
+        shell: bash
+        run: |
+          find src-tauri/target -mindepth 2 -maxdepth 3 -type d -name build 2>/dev/null | while IFS= read -r build; do
+            profile="$(dirname "$build")"
+            if [ -z "$(find "$build/gn_out" "$profile/gn_out" -name '*rusty_v8*' 2>/dev/null | head -n 1)" ]; then
+              rm -rf "$build"/v8 "$build"/v8-* "$profile"/.fingerprint/v8-*
+            fi
+          done
       - name: Prepare Azure Artifact Signing (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -201,7 +212,15 @@ jobs:
           if [ -f native-signing.json ]; then
             args+=(--config native-signing.json)
           fi
-          pnpm tauri build "${args[@]}"
+          if [ '${{ matrix.target }}' = universal-apple-darwin ]; then
+            # Tauri CLI 2.12 merges only the app into one universal file, not paint-cli next to it (tauri-apps/tauri#16460,
+            # fixed after 2.12.6), and then cannot bundle. So: build both, merge paint-cli here, then bundle.
+            pnpm tauri build "${args[@]}" --no-bundle
+            lipo -create -output src-tauri/target/universal-apple-darwin/release/paint-cli src-tauri/target/{aarch64,x86_64}-apple-darwin/release/paint-cli
+            pnpm tauri bundle "${args[@]}"
+          else
+            pnpm tauri build "${args[@]}"
+          fi
       - name: Check the Windows signatures
         if: runner.os == 'Windows'
         shell: pwsh
@@ -233,12 +252,15 @@ jobs:
           $location = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenAEC Paint Studio' -ErrorAction SilentlyContinue).InstallLocation
           $dir = if ($location) { $location.Trim('"') } else { Join-Path $env:LOCALAPPDATA 'OpenAEC Paint Studio' }
           # Our own files carry our publisher; the WebView2 loader is Microsoft's own signed file.
-          $files = [ordered]@{ 'openaec-paint-studio.exe' = $publisher; 'uninstall.exe' = $publisher; 'WebView2Loader.dll' = 'Microsoft Corporation' }
+          $files = [ordered]@{ 'openaec-paint-studio.exe' = $publisher; 'paint-cli.exe' = $publisher; 'uninstall.exe' = $publisher; 'WebView2Loader.dll' = 'Microsoft Corporation' }
           foreach ($file in $files.Keys) {
             $path = Join-Path $dir $file
             if (-not (Test-Path $path)) { throw "$file is missing from $dir" }
             Assert-Signature $path $files[$file]
           }
+          # paint-cli runs the module of Paint in V8, as installed (docs/CLI.md).
+          $inspect = & (Join-Path $dir 'paint-cli.exe') run --cmd document.inspect
+          if ($LASTEXITCODE -ne 0 -or "$inspect" -notmatch '"keepObjects"') { throw "paint-cli does not run: $inspect" }
           Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
       - name: Check the macOS signature and notarization
         if: runner.os == 'macOS'
@@ -252,7 +274,29 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type execute --verbose=4 "$app"
           xcrun stapler validate "$app"
+          # paint-cli next to the app: signed on its own, with the hardened runtime, for Intel and Apple Silicon, and allowed
+          # to compile JavaScript (V8, src-tauri/Entitlements.plist).
+          cli="$app/Contents/MacOS/paint-cli"
+          codesign --verify --strict --verbose=2 "$cli"
+          codesign -d --verbose=2 "$cli" 2>&1 | grep -E 'flags=.*runtime'
+          lipo -info "$cli" | grep x86_64 | grep arm64
+          codesign -d --entitlements - --xml "$cli" | grep com.apple.security.cs.allow-jit >/dev/null || { echo 'paint-cli lacks com.apple.security.cs.allow-jit'; exit 1; }
+          "$cli" run --cmd document.inspect | grep '"keepObjects"' >/dev/null
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then arch -x86_64 "$cli" run --cmd document.inspect | grep '"keepObjects"' >/dev/null; fi
           hdiutil detach "$mount"
+      - name: Check paint-cli in the Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # From the .deb, and through the AppImage as an MCP client starts it (--cli, openaec_command::cli::hand_over).
+          deb="$(find '${{ matrix.bundle-dir }}/deb' -name '*.deb' -print -quit)"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/deb"
+          cli="$RUNNER_TEMP/deb/usr/bin/paint-cli"
+          echo "Newest glibc that paint-cli needs: $(objdump -T "$cli" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          "$cli" run --cmd document.inspect | grep '"keepObjects"' >/dev/null
+          appimage="$(find '${{ matrix.bundle-dir }}/appimage' -name '*.AppImage' -print -quit)"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --cli run --cmd document.inspect | grep '"keepObjects"' >/dev/null
       - name: Collect installers
         shell: bash
         run: |

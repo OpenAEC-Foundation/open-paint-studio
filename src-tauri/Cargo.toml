@@ -5,6 +5,7 @@ description = "OpenAEC Paint Studio — raster drawing for the built environment
 authors = ["OpenAEC contributors"]
 edition = "2021"
 license = "MIT"
+default-run = "openaec-paint-studio"
 
 [lib]
 name = "openaec_paint_studio_lib"
@@ -23,6 +24,10 @@ openaec-file = { path = "../openaec/crates/openaec-file" }
 # The house style of the company, shared by every OpenAEC tool (openaec/taken-over.json says where it comes from).
 openaec-huisstijl = { path = "../openaec/crates/openaec-huisstijl" }
 base64 = "0.22"
+# The command line, the MCP server and the API: paint-cli (src/bin) runs src/module in V8 (openaec/GIDS.md).
+openaec-command = { path = "../openaec/crates/openaec-command" }
+openaec-session = { path = "../openaec/crates/openaec-session", features = ["js"] }
+serde_json = "1"
 
 [dev-dependencies]
 serde_json = "1"

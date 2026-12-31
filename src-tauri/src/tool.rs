@@ -10,8 +10,9 @@ pub fn commands() -> Vec<Command> {
 }
 
 /// `headless` is a session without a window; only the program next to the app has one (src/bin).
+/// The app is `open-paint-studio` in the snap (snap/prepare-desktop.py).
 pub fn tool(headless: fn(Folders, Option<&str>) -> Result<Box<dyn Host>, String>) -> Tool {
-    Tool { app: APP, name: "Open Paint Studio", version: env!("CARGO_PKG_VERSION"), commands: commands(), headless, program: &["openaec-paint-studio"] }
+    Tool { app: APP, name: "Open Paint Studio", version: env!("CARGO_PKG_VERSION"), commands: commands(), headless, program: &["openaec-paint-studio", "open-paint-studio"] }
 }
 
 /// What the tool does in Rust, such as its calculation, for `host.call(name, input)` in the module: in the app and without
