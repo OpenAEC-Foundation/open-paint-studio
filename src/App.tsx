@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, type PointerEvent, type ComponentType, type CSSProperties } from 'react';
-import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, Plug, Upload, ArrowDownToLine, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck, X, ImagePlus } from 'lucide-react';
+import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck, X, ImagePlus } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import { releaseVersion } from './version';
 import { encodeRasterIfcx, textOfIfcx, readIfcxText, maxBytes as maxIfcxBytes } from '../shared/ifcx';
@@ -40,10 +40,9 @@ const tools: { id: Tool; key: string; icon: ComponentType<{ size?: number }> }[]
   { id: 'brush', key: 'B', icon: Paintbrush }, { id: 'eraser', key: 'E', icon: Eraser }, { id: 'fill', key: 'F', icon: PaintBucket }, { id: 'picker', key: 'I', icon: Pipette },
   { id: 'line', key: 'L', icon: Minus }, { id: 'rectangle', key: 'R', icon: Square }, { id: 'ellipse', key: 'O', icon: Circle }, { id: 'text', key: 'T', icon: Type }, { id: 'crop', key: 'C', icon: Crop }, { id: 'select', key: 'V', icon: MousePointer2 },
 ];
-const apiBase = 'http://127.0.0.1:47831';
 /** One open drawing. The tab in front lives in the state of the app; its entry in the list is brought up to date when another tab comes in front. */
-type Tab = { id: string; doc: PaintDocument; past: PaintDocument[]; future: PaintDocument[]; savedDoc: PaintDocument | null; docsFile: DocsFile | null; remote: { id: string; revision: number } | null; opened: Opened | null };
-const newTab = (id: string, doc: PaintDocument, more: Partial<Tab> = {}): Tab => ({ id, doc, past: [], future: [], savedDoc: null, docsFile: null, remote: null, opened: null, ...more });
+type Tab = { id: string; doc: PaintDocument; past: PaintDocument[]; future: PaintDocument[]; savedDoc: PaintDocument | null; docsFile: DocsFile | null; opened: Opened | null };
+const newTab = (id: string, doc: PaintDocument, more: Partial<Tab> = {}): Tab => ({ id, doc, past: [], future: [], savedDoc: null, docsFile: null, opened: null, ...more });
 /** What a tab is called: its file on this computer, or what the file will be called. */
 const titleOf = (tab: Tab) => tab.opened?.path ? baseName(tab.opened.path) : `${tab.doc.name}.ifcx`;
 // By the time of saving there may be no network: it is asked for as soon as a file is opened.
@@ -55,7 +54,6 @@ const maxTabs = 20;
 /** Whether a color needs something dark behind it to be read. */
 const isPale = (hex: string) => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return .2126 * r + .7152 * g + .0722 * b > 150; };
 type Press = { time: number; x: number; y: number; drawing: boolean };
-type Remote = { id: string; revision: number; document: PaintDocument };
 
 function Action({ icon: Icon, label, onClick, disabled, active }: { icon: ComponentType<{ size?: number }>; label: string; onClick: () => void; disabled?: boolean; active?: boolean }) {
   return <button className={`action ${active ? 'selected' : ''}`} onClick={onClick} disabled={disabled}><Icon size={21}/><span>{label}</span></button>;
@@ -85,7 +83,6 @@ export default function App() {
   const pixelWidth = Math.max(1, Math.round(doc.width * displayScale)), pixelHeight = Math.max(1, Math.round(doc.height * displayScale));
   const [draftStatus, setDraftStatus] = useState<Label>('saving'), [loaded, setLoaded] = useState(false), [toast, setToast] = useState('');
   const [text, setText] = useState('OpenAEC'), [newWidth, setNewWidth] = useState(1200), [newHeight, setNewHeight] = useState(800), [newName, setNewName] = useState('Untitled'), [newBackground, setNewBackground] = useState('#ffffff');
-  const [token, setToken] = useState(''), [remote, setRemote] = useState<{ id: string; revision: number } | null>(null), [remoteId, setRemoteId] = useState(''), [remoteList, setRemoteList] = useState<{ id: string; name: string; revision: number }[]>([]), [apiBusy, setApiBusy] = useState(false);
   const [busy,setBusy]=useState(false),[focus,setFocus]=useState(false),[inspectorOpen,setInspectorOpen]=useState(true);
   const [selection,setSelection]=useState<number|'all'|null>(null),[transient,setTransient]=useState<PaintDocument|null>(null);
   const [textBox,setTextBox]=useState<{at:Point;index?:number;from?:Operation[]}|null>(null),[textFont,setTextFont]=useState<'sans-serif'|'serif'|'monospace'>('sans-serif'),[textBold,setTextBold]=useState(false);
@@ -132,8 +129,8 @@ export default function App() {
   // other before React renders, so the latest document, history and tabs are kept in a ref.
   /** For the assistant below: saves the tab in front in Docs. */
   const exportToDocs = useRef<NonNullable<PaintHost['exportToDocs']>>(async () => { throw new Error('geen_docs: Paint is hier niet met Docs verbonden'); });
-  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty, savedDoc, remote, opened, tabId, tabs, textBox, text, textFont, textBold });
-  live.current = { doc, past, future, tool, color, size, opacity, filled, busy: busy || question !== null, loaded, docsFile, docsDirty, savedDoc, remote, opened, tabId, tabs, textBox, text, textFont, textBold };
+  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty, savedDoc, opened, tabId, tabs, textBox, text, textFont, textBold });
+  live.current = { doc, past, future, tool, color, size, opacity, filled, busy: busy || question !== null, loaded, docsFile, docsDirty, savedDoc, opened, tabId, tabs, textBox, text, textFont, textBold };
   const startBusy = useCallback(() => { live.current = { ...live.current, busy: true }; setBusy(true); }, []);
   const commit = useCallback((next: PaintDocument) => {
     const parsed = documentSchema.parse(withIds(next)), { doc: before, past: history } = live.current, nextPast = [...history.slice(-39), before];
@@ -144,13 +141,13 @@ export default function App() {
   /** Every open drawing, with the one in front as it is now. */
   const allTabs = useCallback(() => live.current.tabs.map(tab => {
     if (tab.id !== live.current.tabId) return tab;
-    const { doc, past, future, savedDoc, docsFile, remote, opened } = live.current;
-    return { id: tab.id, doc, past, future, savedDoc, docsFile, remote, opened };
+    const { doc, past, future, savedDoc, docsFile, opened } = live.current;
+    return { id: tab.id, doc, past, future, savedDoc, docsFile, opened };
   }), []);
   const showTab = useCallback((list: Tab[], id: string) => {
-    const { doc, past, future, savedDoc, docsFile, remote, opened } = list.find(tab => tab.id === id)!;
-    live.current = { ...live.current, doc, past, future, savedDoc, docsFile, remote, opened, tabId: id, tabs: list, textBox: null };
-    setTabs(list); setTabId(id); setDoc(doc); setPast(past); setFuture(future); setSavedDoc(savedDoc); setDocsFile(docsFile); setRemote(remote); setOpened(opened);
+    const { doc, past, future, savedDoc, docsFile, opened } = list.find(tab => tab.id === id)!;
+    live.current = { ...live.current, doc, past, future, savedDoc, docsFile, opened, tabId: id, tabs: list, textBox: null };
+    setTabs(list); setTabId(id); setDoc(doc); setPast(past); setFuture(future); setSavedDoc(savedDoc); setDocsFile(docsFile); setOpened(opened);
     setSelection(null); setTransient(null); setTextBox(null); gesture.current = null; objectDrag.current = null;
   }, []);
   /** The result of something that took time, for the drawing it was made from; false when that has changed or is closed. */
@@ -167,12 +164,11 @@ export default function App() {
     return done;
   }, [commitTo, notify, t]);
   /** Changes a tab after something that took time: another tab may be in front by now. */
-  const patchTab = useCallback((id: string, patch: Partial<Pick<Tab, 'savedDoc' | 'docsFile' | 'remote' | 'opened'>>) => {
+  const patchTab = useCallback((id: string, patch: Partial<Pick<Tab, 'savedDoc' | 'docsFile' | 'opened'>>) => {
     if (live.current.tabId !== id) { const list = live.current.tabs.map(tab => tab.id === id ? { ...tab, ...patch } : tab); live.current = { ...live.current, tabs: list }; setTabs(list); return; }
     live.current = { ...live.current, ...patch };
     if (patch.savedDoc !== undefined) setSavedDoc(patch.savedDoc);
     if (patch.docsFile !== undefined) setDocsFile(patch.docsFile);
-    if (patch.remote !== undefined) setRemote(patch.remote);
     if (patch.opened !== undefined) setOpened(patch.opened);
   }, []);
   // A fill takes a moment on a large drawing. Drawing goes on meanwhile: fills wait for each other, and one that finds
@@ -237,8 +233,8 @@ export default function App() {
   const knownOf = (more: Partial<Tab>, doc: PaintDocument): Partial<Tab> => ({ ...more, ...(more.savedDoc !== undefined ? { savedDoc: doc } : {}), ...(more.opened ? { opened: nowShowing(more.opened, doc) } : {}) });
   /** Opens a drawing in a tab of its own, or in the one in front when that is still untouched and `reuse` is set. */
   const openTab = useCallback((next: PaintDocument, more: Partial<Tab> = {}, reuse = false) => {
-    const { doc, past, future, docsFile, remote, tabId: id, textBox: typing } = live.current;
-    if (reuse && !doc.operations.length && !past.length && !future.length && !docsFile && !remote && !typing) {
+    const { doc, past, future, docsFile, tabId: id, textBox: typing } = live.current;
+    if (reuse && !doc.operations.length && !past.length && !future.length && !docsFile && !typing) {
       const opened = commit(next); setSelection(null);
       patchTab(id, { opened: null, ...knownOf(more, opened) });
       return opened;
@@ -1032,35 +1028,6 @@ export default function App() {
     catch (error) { fail(hostErrorMessage(error)); }
     finally { setBusy(false); }
   }
-  async function api(path: string, method = 'GET', body?: unknown) {
-    const response = await fetch(apiBase + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
-    const value = await response.json(); if (!response.ok) throw new Error(value.error || `API ${response.status}`); return value;
-  }
-  async function apiAction(action: 'list' | 'push' | 'pull') {
-    setApiBusy(true);
-    const from = live.current.tabId;
-    try {
-      if (action === 'list') { setRemoteList(await api('/v1/documents')); notify(t('connected')); }
-      if (action === 'push') {
-        const result: Remote = remote ? await api(`/v1/documents/${remote.id}`, 'PUT', { document: doc, expectedRevision: remote.revision }) : await api('/v1/documents', 'POST', doc);
-        patchTab(from, { remote: { id: result.id, revision: result.revision } }); setRemoteId(result.id); notify(`${t('push')} · ${result.id}`);
-      }
-      if (action === 'pull') {
-        if (!/^[a-f0-9-]{36}$/.test(remoteId)) throw new Error('Select a valid document ID');
-        const result: Remote = await api(`/v1/documents/${remoteId}`);
-        const next = await fixFills(documentSchema.parse(result.document), renderDocument);
-        while (live.current.busy) await new Promise(resolve => setTimeout(resolve, 50)); // a question may be open
-        const link = { id: result.id, revision: result.revision }, already = allTabs().find(tab => tab.remote?.id === result.id);
-        if (already) {
-          // The latest version of a drawing that is open already goes in its own tab.
-          if (already.id !== live.current.tabId) { void applyText(); showTab(allTabs(), already.id); }
-          if (already.doc.operations.length && !await ask('replaceConfirm', 'replace')) return;
-          commit(next); patchTab(already.id, { remote: link });
-        } else openTab(next, { remote: link }, true);
-        notify(t('opened'));
-      }
-    } catch (error) { fail(error); } finally { setApiBusy(false); }
-  }
   reopen.current = path => { void readFrom(path).then(file => openFile(file)).catch(fail); };
   /** The desktop app has to know where a file is, to save it there again. */
   async function chooseOnDisk(extensions: string[]) {
@@ -1184,10 +1151,10 @@ export default function App() {
     <input ref={projectInput} type="file" accept=".ifcx,.ifcxb" hidden onChange={e => void pickFile(e.target.files?.[0])}/>
     <nav className="ribbon-tabs" aria-label="Ribbon">
       <RibbonTab label={t('file')} isFileTab expanded={fileOpen} onClick={() => setFileOpen(!fileOpen)}/>
-      {(['home', 'image', 'view', 'automation'] as const).filter(id => id !== 'automation' || !isPlatformBuild).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => void command('view.ribbon', { tab: id })}/>) }
+      {(['home', 'image', 'view'] as const).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => void command('view.ribbon', { tab: id })}/>) }
       <span className="ribbon-hint">{t('about')}</span>
     </nav>
-    <section className={`paint-ribbon ${tab==='home'?'home-ribbon':''}`} aria-label={t(tab as 'home' | 'image' | 'view' | 'automation')}>
+    <section className={`paint-ribbon ${tab==='home'?'home-ribbon':''}`} aria-label={t(tab as 'home' | 'image' | 'view')}>
       {tab === 'home' && <>
         <RibbonGroup label={t('project')}>
           <Action icon={FolderOpen} label={t('open')} onClick={() => void command('file.open')}/>
@@ -1233,7 +1200,6 @@ export default function App() {
         <RibbonGroup label={t('color')}><Action icon={Contrast} label={t('grayscale')} onClick={()=>imageCommand('image.filter', { kind: 'grayscale' })}/><Action icon={Blend} label={t('invert')} onClick={()=>imageCommand('image.filter', { kind: 'invert' })}/><Action icon={SlidersHorizontal} label={t('adjustments')} onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}/></RibbonGroup>
       </>}
       {tab === 'view' && <><RibbonGroup label={t('zoom')}><Action icon={ZoomOut} label="−" onClick={() => void command('view.zoomOut')}/><Action icon={ZoomIn} label="+" onClick={() => void command('view.zoomIn')}/><Action icon={Scan} label={t('fit')} onClick={() => void command('view.fit')}/><Action icon={ImageIcon} label={t('actual')} onClick={() => void command('view.actualSize')}/></RibbonGroup><RibbonGroup label={t('canvas')}><Action icon={Grid2X2} label={t('grid')} onClick={() => void command('view.grid')} active={grid}/></RibbonGroup></>}
-      {tab === 'automation' && !isPlatformBuild && <><RibbonGroup label="API · MCP"><Action icon={Plug} label={t('connect')} onClick={() => setModal('api')}/><Action icon={Upload} label={t('push')} onClick={() => token ? void apiAction('push') : setModal('api')} disabled={apiBusy}/><Action icon={ArrowDownToLine} label={t('pull')} onClick={() => setModal('api')}/></RibbonGroup><p className="automation-hint">REST API · 127.0.0.1:47831<br/>MCP · stdio · <code>pnpm mcp</code></p></>}
     </section>
     <Drawer label={t('file')} open={fileOpen} close={() => setFileOpen(false)}><header><img src={publicAsset('app-icon.svg')} alt="Open Paint Studio"/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions" onClick={event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); }}><Action icon={FilePlus2} label={t('new')} onClick={() => void command('file.new')}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={() => void command('file.open')}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void command('file.save'); setFileOpen(false); }}/>{(docsHost || isDesktop()) && <Action icon={Save} label={t('saveAs')} onClick={() => { setFileOpen(false); void command('file.saveAs'); }}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportAs('svg')}/><Action icon={Download} label="IFCX" onClick={()=>void exportAs('ifcx')}/><Action icon={Download} label="IFCXB" onClick={()=>void exportAs('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportAs('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportAs('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></Drawer>
     <div className="document-bar"><div className="document-tabs" onWheel={event => { event.currentTarget.scrollLeft += event.deltaY; }} role="group" aria-label={t('openTabs')}>{shownTabs.map((tab, index) => {
@@ -1276,6 +1242,5 @@ export default function App() {
     <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.empty ? t('nothingYet') : `${chosen.width} × ${chosen.height} px`}</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
     <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>
     <HuisstijlDialog open={modal === 'huisstijl'} close={() => setModal('')} style={houseStyle} onChange={chooseHouseStyle} t={t}/>
-    {!isPlatformBuild && <Dialog title="API · MCP" open={modal === 'api'} close={() => setModal('')}><p>{t('apiHint')}</p><code>{apiBase}</code><label>{t('token')}<input type="password" autoComplete="off" value={token} onChange={e => { setToken(e.target.value); setRemote(null); }}/></label><div className="form-row"><button className="wide-button" disabled={apiBusy || !token} onClick={() => void apiAction('list')}>{t('connect')}</button><button className="primary" disabled={apiBusy || !token} onClick={() => void apiAction('push')}>{t('push')}</button></div><label>{t('documentId')}<input value={remoteId} onChange={e => setRemoteId(e.target.value)}/></label>{remoteList.length > 0 && <select aria-label={t('project')} onChange={e => setRemoteId(e.target.value)} value={remoteId}><option value="">—</option>{remoteList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>}<button className="wide-button" disabled={apiBusy || !token || !remoteId} onClick={() => void apiAction('pull')}>{t('pull')}</button>{remote && <small>{remote.id} · revision {remote.revision}</small>}</Dialog>}
   </div>;
 }

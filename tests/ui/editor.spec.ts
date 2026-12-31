@@ -362,7 +362,7 @@ test('changing the ribbon tab only changes the ribbon', async ({ page }) => {
   const words = () => page.locator('.ribbon-tab').evaluateAll(list => list.map(element => { const range = document.createRange(); range.selectNodeContents(element); const { x, y } = range.getBoundingClientRect(); return [Math.round(x * 10), Math.round(y * 10)]; }));
   for (const width of [1440, 900]) {
     await page.setViewportSize({ width, height: 900 }); await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(500); const start = await words(); await page.getByRole('slider', { name: 'Zoom' }).fill('63'); await page.waitForTimeout(200); const before = await places(); expect(before[0]).toBe('63%');
-    for (const name of ['Afbeelding', 'Beeld', 'Automatisering', 'Start']) { await page.locator('.ribbon-tabs').getByRole('button', { name, exact: true }).click(); await page.waitForTimeout(150); expect(await places(), name).toEqual(before); expect(await corners(name), name).toBe(await corners('Bestand')); if (width === 1440) expect(await words(), name).toEqual(start); }
+    for (const name of ['Afbeelding', 'Beeld', 'Start']) { await page.locator('.ribbon-tabs').getByRole('button', { name, exact: true }).click(); await page.waitForTimeout(150); expect(await places(), name).toEqual(before); expect(await corners(name), name).toBe(await corners('Bestand')); if (width === 1440) expect(await words(), name).toEqual(start); }
   }
 });
 
