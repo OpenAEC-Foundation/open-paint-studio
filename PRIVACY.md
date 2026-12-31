@@ -129,7 +129,8 @@ To delete it:
   the data);
 - or delete the folder above yourself;
 - **Sign out** in the House style window removes the tokens. It applies to every
-  OpenAEC tool on this computer;
+  OpenAEC tool on this computer: the sign-in they share goes too, also when
+  another tool signed in with another account;
 - the house style folder is shared with the other OpenAEC tools and stays when
   you uninstall Paint; delete it yourself if you no longer want it.
 

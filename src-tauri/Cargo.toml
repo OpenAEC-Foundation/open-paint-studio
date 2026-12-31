@@ -25,8 +25,6 @@ openaec-huisstijl = { path = "../openaec/crates/openaec-huisstijl" }
 # Signing in with the OpenAEC account, to fetch the house style; `open` shows the sign-in page in the system browser.
 openaec-account = { path = "../openaec/crates/openaec-account" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 base64 = "0.22"
-
-[dev-dependencies]
-serde_json = "1"

@@ -43,9 +43,11 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The text of keyring (`Error::TooLong`) as `openaec-account` passes it on; a test on Windows holds on to it.
-fn too_long(error: &str) -> bool {
-    error.starts_with("credential store:") && error.contains("longer than platform limit")
+/// Whether saving failed because the tokens do not fit. Windows Credential Manager keeps 2560 bytes, and keyring stores the
+/// JSON of `openaec-account` as UTF-16; the text of keyring for it is only a second sign.
+fn too_long(tokens: &Tokens, error: &str) -> bool {
+    let bytes = serde_json::to_string(tokens).map_or(0, |json| json.encode_utf16().count() * 2);
+    cfg!(windows) && bytes > 2560 || error.contains("'password encoded as UTF-16' is longer than platform limit")
 }
 
 /// An entry nobody can use any more: it ran out, and it cannot be refreshed.
@@ -75,18 +77,21 @@ impl<S: Store> Store for Keeping<S> {
 
     fn save(&self, tokens: &Tokens) -> Result<(), String> {
         let given = held(&self.given).clone();
+        let from_run = matches!(given, Some((_, true)));
+        // Whether an entry in the shared store is the sign-in that is refreshed now, by the refresh token it was done with.
+        let same = |old: &Tokens| old.refresh_token.is_some() && given.as_ref().is_some_and(|(used, _)| used.refresh_token == old.refresh_token);
         // A refresh of what is only in memory: someone may have signed in in another tool meanwhile, and that entry stays.
-        let beside = matches!(given, Some((_, true))) && self.shared.load().is_some();
-        if !beside {
+        if !(from_run && self.shared.load().is_some_and(|old| !same(&old))) {
             match self.shared.save(tokens) {
                 Ok(()) => {
                     *held(self.run) = None;
                     return Ok(());
                 }
-                Err(error) if too_long(&error) => {
-                    // The old entry is still there. When these tokens came out of it, its refresh token is used up: gone with
-                    // it, or every tool would show a sign-in that no longer works. An entry of another sign-in stays.
-                    let used_up = |old: &Tokens| matches!(&given, Some((tokens, false)) if tokens == old);
+                // What came from memory goes back there, whatever is wrong with the shared store: the old tokens are used up.
+                Err(error) if too_long(tokens, &error) || from_run => {
+                    // The old entry is still there. When the cloud gave another refresh token, the one in it is used up, and
+                    // every tool would show a sign-in that no longer works. Without another one it still works, and stays.
+                    let used_up = |old: &Tokens| same(old) && old.refresh_token != tokens.refresh_token;
                     if self.shared.load().is_some_and(|old| used_up(&old) || dead(&old)) {
                         let _ = self.shared.clear();
                     }
@@ -120,7 +125,7 @@ pub fn store() -> (Config, Keeping<KeyringStore>) {
 pub struct Shown {
     #[serde(flatten)]
     account: Account,
-    /// Only Paint knows it, and only until it closes: the credential store has no room for it.
+    /// Only Paint knows it, and only until it closes: it is not in the credential store.
     until_closed: bool,
 }
 
@@ -330,10 +335,14 @@ mod tests {
         assert!(store.shared.load().is_none());
     }
 
-    /// A cloud on this computer: each refresh gives `access`, or refuses without it.
+    /// A cloud on this computer: each refresh gives `access` and another refresh token, or refuses without it.
     fn cloud(access: Option<String>) -> Config {
+        cloud_with(access, Some("2"))
+    }
+
+    fn cloud_with(access: Option<String>, refresh: Option<&'static str>) -> Config {
         let (base, _) = server(move |_, _| match &access {
-            Some(access) => (200, String::new(), serde_json::json!({ "access_token": access, "refresh_token": "2", "expires_in": 900 }).to_string().into_bytes()),
+            Some(access) => (200, String::new(), serde_json::json!({ "access_token": access, "refresh_token": refresh, "expires_in": 900 }).to_string().into_bytes()),
             None => (400, String::new(), br#"{"error":"invalid_grant"}"#.to_vec()),
         });
         Config { cloud: base, client_id: "tools".into(), port: 0 }
@@ -347,6 +356,47 @@ mod tests {
         assert_eq!(access_token(&config, &store).unwrap(), long_jwt());
         assert!(store.until_closed());
         assert!(store.shared.load().is_none());
+    }
+
+    #[test]
+    fn a_refresh_token_that_stays_the_same_keeps_the_entry_of_the_other_tools() {
+        let old = Tokens { expires_at: 0, ..tokens(&jwt(&["een"]), "1") };
+        // The cloud sends no new refresh token, or the same one: the shared entry still works for every tool.
+        for refresh in [None, Some("1")] {
+            let store = keeping(Small::default());
+            store.shared.save(&old).unwrap();
+            assert_eq!(access_token(&cloud_with(Some(long_jwt()), refresh), &store).unwrap(), long_jwt());
+            assert!(store.until_closed());
+            assert_eq!(store.shared.load(), Some(old.clone()));
+            // Later the refresh token does change, for what Paint has in memory: then the entry is used up after all.
+            let long = store.load().unwrap();
+            store.save(&Tokens { refresh_token: Some("2".into()), ..long }).unwrap();
+            assert!(store.until_closed() && store.shared.load().is_none());
+        }
+    }
+
+    /// Kept what is in it, but takes nothing new: locked, or its service stopped.
+    struct Locked(MemoryStore);
+    impl Store for Locked {
+        fn load(&self) -> Option<Tokens> {
+            self.0.load()
+        }
+        fn save(&self, _: &Tokens) -> Result<(), String> {
+            Err("credential store: locked".into())
+        }
+        fn clear(&self) -> Result<(), String> {
+            Err("credential store: locked".into())
+        }
+    }
+
+    #[test]
+    fn a_refresh_in_memory_is_not_lost_when_the_credential_store_fails() {
+        let store = keeping(Locked(MemoryStore::default()));
+        *held(store.run) = Some(Tokens { expires_at: 0, ..tokens(&long_jwt(), "1") });
+        assert_eq!(access_token(&cloud(Some(jwt(&["een"]))), &store).unwrap(), jwt(&["een"]));
+        assert_eq!(store.load().unwrap().refresh_token.as_deref(), Some("2"));
+        // A sign-in that cannot be kept still says why.
+        assert_eq!(keeping(Locked(MemoryStore::default())).save(&tokens("a", "1")).map_err(code).unwrap_err(), "credential_store");
     }
 
     #[test]
@@ -380,14 +430,27 @@ mod tests {
         assert!(store.load().is_none() && store.shared.load().is_none());
     }
 
-    /// The real credential store refuses this before it writes anything; this test keeps `too_long` in step with keyring.
+    #[test]
+    fn too_long_is_about_the_tokens() {
+        assert!(too_long(&tokens("a", "1"), LIMIT));
+        for error in ["credential store: locked", "credential store: Attribute 'user' is longer than platform limit of 513 chars"] {
+            assert!(!too_long(&tokens("a", "1"), error), "{error}");
+        }
+        // Windows: by size, whatever the error says. 2560 bytes is 1280 characters of JSON.
+        let empty = serde_json::to_string(&tokens("", "1")).unwrap().len();
+        for (length, over) in [(1280, false), (1281, true)] {
+            assert_eq!(too_long(&tokens(&"a".repeat(length - empty), "1"), "anything"), over && cfg!(windows), "{length}");
+        }
+    }
+
+    /// The real credential store refuses this before it writes anything: the size and the text both hold for keyring.
     #[cfg(windows)]
     #[test]
     fn the_credential_store_of_windows_says_that_a_token_is_too_long() {
         let config = Config { cloud: format!("paint-studio-test-{}", std::process::id()), client_id: String::new(), port: 0 };
         let shared = KeyringStore::new(&config);
         let error = shared.save(&tokens(&long_jwt(), "1")).unwrap_err();
-        assert!(too_long(&error), "{error}");
+        assert!(too_long(&tokens(&long_jwt(), "1"), &error) && too_long(&tokens("a", "1"), &error), "{error}");
         assert!(shared.load().is_none());
         assert!(can_keep().is_ok());
     }
