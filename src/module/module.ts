@@ -333,7 +333,11 @@ export async function open(text: string, kind: string): Promise<void> {
   placesInFile = file.places;
 }
 
-/** The drawing as the text of an .ifcx. The same drawing gives the same text. */
+/**
+ * The drawing as the text of an .ifcx. The same drawing gives the same text. Saved without a window, the file has no picture
+ * of the whole drawing: other programs show the picture of before until the app saves it again (or, later, a renderer
+ * without a window gives one).
+ */
 export async function write(kind: string): Promise<string> {
   if (kind !== 'ifcx') throw new Error(`Writing .${kind} is not possible here; this module writes .ifcx.`);
   return ifcxText(current, placesInFile);

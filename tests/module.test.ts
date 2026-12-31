@@ -8,10 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { documentSchema, newDocument, withIds, type PaintDocument } from '../shared/document.js';
 import { renderPng } from '../services/renderer.js';
-import { readIfcxText } from '../shared/ifcx.js';
+import { encodeRasterIfcx, places, readIfcxText } from '../shared/ifcx.js';
+import { projectText } from '../src/project.js';
 import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
-import { apply, checkParams, commands, moduleCommands, type Context, type ExportFormat } from '../src/module/module.js';
+import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, write, type Context, type ExportFormat } from '../src/module/module.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
@@ -102,7 +103,7 @@ test('commands.json: every command is one a person and a program can use (the_li
 });
 
 // In the description too, but what people search for most: a keyword counts more there (rank.rs).
-const repeats: Record<string, string[]> = { 'draw.shapes': ['text'] };
+const repeats: Record<string, string[]> = { 'draw.shapes': ['text'], 'object.update': ['color', 'change color'] };
 test('commands.json: every command has English keywords that are not in its name or description yet', () => {
   for (const command of commands) {
     assert.ok(Array.isArray(command.keywords) && command.keywords.length > 0, `${command.id} has keywords`);
@@ -323,6 +324,8 @@ test('a command that fails says why in English and leaves the drawing as it was'
   assert.equal(full.operations.length, 2000);
 });
 
+/** An .ifcxb as the session gives a file that is not text: `data:;base64,…`. */
+const ifcxb = async (text: string) => `data:;base64,${Buffer.from(await (await encodeRasterIfcx(text, true)).arrayBuffer()).toString('base64')}`;
 type Bundled = { create(): unknown; open(text: string, kind: string): Promise<void>; write(kind: string): Promise<string>; run(id: string, params: unknown): Promise<unknown>; separate?: unknown };
 /** The module as src/openaec-kit/bundle.mjs of the Blueprint makes it for openaec_session::js: one script with a global `openaec`. */
 async function bundle() {
@@ -372,6 +375,45 @@ test('without a window: the bundle runs in a bare engine and keeps one drawing (
   await assert.rejects(openaec.open('{', 'ifcx'));
   assert.equal(await openaec.write('ifcx'), text, 'a file that is not understood leaves the drawing as it was');
   await assert.rejects(openaec.open(text, 'png'), (error: Error) => error.message === 'Opening .png needs the app; without one this module opens .ifcx.');
+  // .ifcxb is packed with gzip, and this engine has nothing to unpack it.
+  const packed = await ifcxb(text);
+  await assert.rejects(openaec.open(packed, 'ifcxb'), (error: Error) => error.message === 'Opening .ifcxb needs the app: it cannot unpack it here.');
+  assert.equal(await openaec.write('ifcx'), text, 'and the drawing stays as it was');
   await assert.rejects(openaec.write('ifcxb'), (error: Error) => /this module writes \.ifcx/.test(error.message));
   assert.deepEqual(written, ['svg <svg']);
+});
+
+test('without a window: an .ifcxb opens as the same drawing as its .ifcx', async () => {
+  create();
+  await runInFront('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 20 }, color: '#dc2626', filled: true }, { kind: 'text', at: { x: 2, y: 30 }, text: 'AEC' }] });
+  const text = await write('ifcx'), drawing = currentDocument();
+  create();
+  await open(await ifcxb(text), 'ifcxb');
+  assert.deepEqual(currentDocument(), drawing);
+  assert.equal(await write('ifcx'), text);
+});
+
+test('without a window: a file the app saved keeps its ids and order; only the picture of the whole is left out', async () => {
+  const saved = (await projectText(withIds(await drawing()), null, render, async () => { throw new Error('nothing to merge'); })).text;
+  create();
+  await open(saved, 'ifcx');
+  const before = JSON.parse(saved) as { data: { path: string }[] }, after = JSON.parse(await write('ifcx')) as typeof before;
+  assert.ok(before.data.some(node => node.path === places.image));
+  assert.deepEqual(after, { ...before, data: before.data.filter(node => node.path !== places.image) });
+  assert.deepEqual(readIfcxText(JSON.stringify(after)).drawing!.operations.map(op => [op.id, op.type]), readIfcxText(saved).drawing!.operations.map(op => [op.id, op.type]));
+});
+
+test('provide: with a renderer the file has its picture, and what needs pixels works', async () => {
+  provide({ render });
+  try {
+    create();
+    await runInFront('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 100, y: 100 }, to: { x: 300, y: 200 }, color: '#2563eb', filled: true }] });
+    assert.equal(await runInFront('image.crop', { x: 200, y: 150, width: 200, height: 100 }), null); // through the rectangle
+    assert.deepEqual([currentDocument().width, currentDocument().height], [200, 100]);
+    assert.deepEqual(await pixel(currentDocument(), 50, 25), [37, 99, 235, 255]);
+    const file = readIfcxText(await write('ifcx'));
+    assert.match(file.uri ?? '', /^data:image\/png;base64,/);
+    assert.deepEqual([file.width, file.height], [200, 100]);
+  } finally { provide({ render: undefined }); }
+  await assert.rejects(runInFront('image.crop', { x: 0, y: 0, width: 150, height: 80 }), { message: 'image.crop needs the app: there is no renderer here.' });
 });
