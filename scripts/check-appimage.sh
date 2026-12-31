@@ -62,7 +62,7 @@ memory() {
     [ -n "$kib" ] || kib=$(awk '/^VmRSS:/ { print $2; exit }' "/proc/$pid/status" 2>/dev/null || true)
     total=$((total + ${kib:-0}))
   done
-  echo $(((total + 512) / 1024))
+  echo $(((total + 1023) / 1024)) # rounded up: 0 only when nothing could be measured
 }
 
 start() { # NAME FOLDER [ARGUMENT...]
