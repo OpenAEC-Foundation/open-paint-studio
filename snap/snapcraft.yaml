@@ -21,6 +21,30 @@ apps:
     - removable-media
     - network
     - browser-support
+    # Signing in (#23): a callback on this computer, and the key ring. The key ring is not connected by itself; without it
+    # signing in says that there is no place to keep the key.
+    - network-bind
+    - password-manager-service
+  # The command line, the MCP server and the API (docs/CLI.md). With the app closed it starts the app itself, so it has all
+  # the plugs of the app, also those of the gnome extension, which it does not get itself (openaec/GIDS.md, Snap).
+  paint-cli:
+    command: usr/bin/paint-cli
+    environment:
+      # The settings folder of the app, so that paint-cli finds the open app.
+      XDG_CONFIG_HOME: $SNAP_USER_DATA/.config
+    plugs:
+    - home
+    - removable-media
+    - network
+    - network-bind
+    - browser-support
+    - password-manager-service
+    - desktop
+    - desktop-legacy
+    - gsettings
+    - opengl
+    - wayland
+    - x11
 parts:
   open-paint-studio:
     plugin: nil
