@@ -25,6 +25,7 @@
     "verify": "node scripts/verify.mjs",
     "sync:blueprint": "node scripts/sync-blueprint.mjs",
     "check:blueprint": "node scripts/sync-blueprint.mjs --check",
+    "check:buttons": "tsx --test tests/commands-wiring.test.ts",
     "tools:manifest": "tsx scripts/write-mcp-tools.ts"
   },
   "dependencies": {
