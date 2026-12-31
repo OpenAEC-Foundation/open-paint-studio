@@ -108,7 +108,7 @@ async function restore(): Promise<Restored> {
     return tabs;
   };
   const load = async (id: string) => {
-    const open = lists[id], tabs = await loadTabs(open?.ids ?? [id], open);
+    const open = lists[id], tabs = await loadTabs(open?.ids ?? (listed.has(id) ? [] : [id]), open); // listed: it moved to another window since
     // An older version only knows 'current', and may have drawn there after its tab was closed here.
     if (open && id === 'current' && !listed.has(id)) tabs.push(...(await loadTabs([id])).filter(drawn));
     return { id, tabs, active: open?.active ?? id, time: await read<number>(savedAt(id)) ?? 0 };
@@ -147,7 +147,9 @@ async function restore(): Promise<Restored> {
   if (others.length || !reloaded) {
     const loose: string[] = [];
     for (const key of keys) if (key.startsWith('tab-') && !listed.has(key) && (!navigator.locks || await claim(key))) loose.push(key);
-    take((await loadTabs(loose)).filter(drawn));
+    // The window that had one may have listed it and closed just before the claim. From here on nobody can.
+    if (loose.length) ({ keys, lists, listed } = await look());
+    take((await loadTabs(loose.filter(key => !listed.has(key)))).filter(drawn));
   }
   if (!tabs.length) tabs = [{ id: keys.includes(id) || listed.has(id) ? `tab-${crypto.randomUUID()}` : id, saved: false }];
   if (!tabs.some(tab => tab.id === active)) active = tabs[0].id;

@@ -494,6 +494,29 @@ test('a window that starts while another one saves does not take its drawings', 
   await expect(tabs(second)).toHaveCount(1); await expect(tabs(second)).not.toContainText('Twee'); await expect(items(second)).toHaveCount(0);
 });
 
+test('a drawing in no list that another window lists at the last moment stays with that window', async ({ page, context }) => {
+  await page.goto('/'); await saved(page); await page.route('**/other-window', route => route.fulfill({ contentType: 'text/html', body: '' })); await page.goto('/other-window');
+  const list = (id: string) => ({ ids: [id], active: id, saved: {} });
+  await stored(page, { 'tab-1': sketch('line', 'Een'), 'tab-2': sketch('line', 'Los'), 'tabs-draft-a': list('tab-1') }, ['current', 'tabs-current', 'saved-at-current']);
+  await page.evaluate(() => { void navigator.locks.request('paint-draft-draft-a', () => new Promise(() => {})); });
+  const second = await context.newPage();
+  // Between the look at the lists and the claim, window a lists the drawing it had taken.
+  await second.addInitScript(() => {
+    const request = LockManager.prototype.request as (...all: unknown[]) => Promise<unknown>, moment = window as { moved?: boolean };
+    LockManager.prototype.request = async function (this: LockManager, ...all: unknown[]) {
+      if (all[0] === 'paint-draft-tab-2') {
+        const db = await new Promise<IDBDatabase>(resolve => { const open = indexedDB.open('openaec-paint', 1); open.onsuccess = () => resolve(open.result); });
+        const tx = db.transaction('drafts', 'readwrite'); tx.objectStore('drafts').put({ ids: ['tab-1', 'tab-2'], active: 'tab-1', saved: {} }, 'tabs-draft-a');
+        await new Promise<void>(resolve => { tx.oncomplete = () => resolve(); }); db.close(); moment.moved = true;
+      }
+      return request.apply(this, all);
+    } as typeof LockManager.prototype.request;
+  });
+  await second.goto('/'); await saved(second);
+  expect(await second.evaluate(() => (window as { moved?: boolean }).moved)).toBe(true);
+  await expect(tabs(second)).toHaveCount(1); await expect(tabs(second)).not.toContainText('Los'); await expect(items(second)).toHaveCount(0);
+});
+
 test('a save that failed is not repeated over newer work', async ({ page }) => {
   await page.addInitScript(() => { const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (value, key) { const request = put.call(this, value, key), slow = window as { once?: boolean }; if (slow.once && String(key) === 'current') { slow.once = false; const { transaction } = this, until = performance.now() + 300; (transaction as { commit?: unknown }).commit = () => {}; const wait = () => { if (performance.now() > until) transaction.abort(); else this.count().onsuccess = wait; }; wait(); } return request; }; });
   await page.goto('/'); await saved(page); await tool(page, 'Rechthoek'); await drag(page, [100, 100], [200, 200]); await saved(page); await page.waitForTimeout(600);
