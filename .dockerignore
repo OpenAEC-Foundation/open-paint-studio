@@ -5,7 +5,6 @@ src-tauri/target
 src-tauri/gen
 tests/saver/target
 openaec/crates/*/target
-.paint-data
 test-results
 playwright-report
 **/.env*
