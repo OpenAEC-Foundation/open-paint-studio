@@ -17,3 +17,4 @@ native-signing.json
 dist-platform/
 tests/saver/target/
 openaec/crates/*/target/
+openaec/crates/*/Cargo.lock
