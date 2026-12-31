@@ -1,9 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { webcrypto } from 'node:crypto';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { documentSchema, newDocument, withIds, type PaintDocument } from '../shared/document.js';
 import { renderPng } from '../services/renderer.js';
+import { readIfcxText } from '../shared/ifcx.js';
 import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
 import { apply, checkParams, commands, moduleCommands, type Context, type ExportFormat } from '../src/module/module.js';
@@ -96,12 +101,15 @@ test('commands.json: every command is one a person and a program can use (the_li
   assert.deepEqual([select.params.required, select.params.properties.index?.type], [['index'], 'integer'], 'with tabs, document.select takes an index');
 });
 
+// In the description too, but what people search for most: a keyword counts more there (rank.rs).
+const repeats: Record<string, string[]> = { 'draw.shapes': ['text'] };
 test('commands.json: every command has English keywords that are not in its name or description yet', () => {
   for (const command of commands) {
     assert.ok(Array.isArray(command.keywords) && command.keywords.length > 0, `${command.id} has keywords`);
     const known = words(`${command.id} ${command.description}`);
     for (const keyword of command.keywords) {
       assert.match(keyword, /^[A-Za-z0-9 :+-]+$/, `${command.id}: ${keyword} is a plain English word`);
+      if (repeats[command.id]?.includes(keyword)) continue;
       assert.ok(![...words(keyword)].every(word => known.has(word)), `${command.id}: "${keyword}" is in its name or description already`);
     }
     assert.equal(new Set(command.keywords).size, command.keywords.length, `${command.id}: no keyword twice`);
@@ -141,24 +149,42 @@ test('commands.json: only commands about the screen itself need the open app', (
   assert.deepEqual(others.filter(id => !/^(file|edit|app|view|tool|selection)\./.test(id) && id !== 'document.select'), [], 'the rest is for the session or the window');
   assert.deepEqual([...moduleCommands].sort(), ['canvas.background', 'canvas.clear', 'canvas.keepObjects', 'document.inspect', 'document.preview', 'draw.fill', 'draw.shapes', 'file.export',
     'image.crop', 'image.filter', 'image.flip', 'image.resize', 'image.rotate', 'object.delete', 'object.list', 'object.update']);
-  assert.deepEqual(commands.filter(command => command.typing).map(command => command.id), ['tool.style']);
+  // Menus and windows are no commands (voor-agents.md, Al besloten), and no field gives a command yet.
+  assert.deepEqual(commands.filter(command => /^app\.(fileMenu|dialog)$/.test(command.id) || command.typing).map(command => command.id), []);
 });
 
 test('parameters are checked against commands.json, with errors that say what is possible', () => {
   for (const command of commands) if (!command.params.required) assert.deepEqual(checkParams(command.id, {}), {});
-  assert.throws(() => checkParams('image.rotate', { direction: 'right', angle: 90 }), /^Error: image\.rotate: it has no "angle"\. It takes direction\.$/);
-  assert.throws(() => checkParams('canvas.clear', { all: true }), /It takes no parameters\./);
-  assert.throws(() => checkParams('image.rotate', {}), /image\.rotate: direction is missing/);
-  assert.throws(() => checkParams('image.rotate', { direction: 'up' }), /one of "right", "left"/);
-  assert.throws(() => checkParams('image.resize', { width: 10.5, height: 10 }), /width has to be an integer, not a number/);
-  assert.throws(() => checkParams('image.resize', { width: 5000, height: 10 }), /at most 4096/);
-  assert.throws(() => checkParams('draw.shapes', { shapes: [] }), /shapes has to have at least 1 item/);
-  assert.throws(() => checkParams('draw.shapes', { shapes: [{ kind: 'line', from: { x: 1 } }] }), /shapes\[0\]\.from\.y is missing/);
-  assert.throws(() => checkParams('draw.shapes', { shapes: [{ kind: 'line', colour: '#000000' }] }), /shapes\[0\] has no "colour"\. It takes kind, from, to/);
-  assert.throws(() => checkParams('draw.fill', { at: { x: 1, y: 1 }, color: 'red' }), /color is "red", which is not #RRGGBB/);
-  assert.throws(() => checkParams('object.update', { index: Number.NaN }), /finite/);
-  assert.throws(() => checkParams('object.list', []), /an object, not an array/);
-  assert.throws(() => checkParams('no.such', {}), /no command "no\.such"/);
+  // As openaec_command says it (find, check and fits in lib.rs), word for word.
+  const wrong: [string, unknown, string][] = [
+    ['image.rotate', { direction: 'right', angle: 90 }, 'image.rotate: angle is not a parameter. It takes: direction.'],
+    ['canvas.clear', { all: true }, 'canvas.clear: all is not a parameter. It takes none.'],
+    ['image.rotate', {}, 'image.rotate: direction is required.'],
+    ['image.rotate', { direction: null }, 'image.rotate: direction is required.'],
+    ['image.rotate', { direction: 'up' }, 'image.rotate: direction is one of ["right","left"].'],
+    ['image.resize', { width: 10.5, height: 10 }, 'image.resize: width is a integer.'],
+    ['image.resize', { width: 5000, height: 10 }, 'image.resize: width is at most 4096.'],
+    ['tool.style', { opacity: 0 }, 'tool.style: opacity is at least 0.01.'],
+    ['object.list', [], 'object.list: the parameters are a JSON object.'],
+    ['view.zoom', 'big', 'view.zoom: the parameters are a JSON object.'],
+    ['draw.shapes', { shapes: [{ kind: 'line', from: { x: 1 } }] }, 'draw.shapes: shapes: from: y is required.'],
+    ['draw.shapes', { shapes: [{ kind: 'line', colour: '#000000' }] }, 'draw.shapes: shapes: colour is not a parameter. It takes: kind, from, to, at, text, points, color, size, opacity, filled, font, bold.'],
+    ['draw.shapes', { shapes: [{ kind: 'star' }] }, 'draw.shapes: shapes: kind is one of ["rectangle","ellipse","line","text","brush"].'],
+    // What Rust does not look at yet, said the same way.
+    ['draw.shapes', { shapes: [] }, 'draw.shapes: shapes has at least 1 item.'],
+    ['draw.shapes', { shapes: [{ kind: 'text', at: { x: 1, y: 1 }, text: '' }] }, 'draw.shapes: shapes: text is at least 1 characters long.'],
+    ['draw.fill', { at: { x: 1, y: 1 }, color: 'red' }, 'draw.fill: color is #RRGGBB.'],
+    ['canvas.background', { color: 'blue' }, 'canvas.background: color is #RRGGBB or transparent.'],
+    ['object.update', { index: Number.NaN }, 'object.update: index is a integer.'],
+    ['object.update', { index: 0, size: Number.POSITIVE_INFINITY }, 'object.update: size is a finite number.'],
+  ];
+  for (const [id, params, error] of wrong) assert.throws(() => checkParams(id, params), (thrown: Error) => { assert.equal(thrown.message, error); return true; });
+  assert.throws(() => checkParams('image.rotat', {}), { message: `Unknown command image.rotat. There are: ${commands.filter(c => c.id.startsWith('image.')).map(c => c.id).join(', ')}.` });
+  assert.throws(() => checkParams('no.such', {}), { message: 'Unknown command no.such. Searching for commands without words gives all their names.' });
+  // What is null counts as not given.
+  assert.deepEqual(checkParams('image.flip', { direction: 'vertical', other: undefined }), { direction: 'vertical' });
+  assert.deepEqual(checkParams('object.update', { index: 1, color: null, move: { x: 1, y: 2 } }), { index: 1, move: { x: 1, y: 2 } });
+  assert.deepEqual(checkParams('document.inspect', null), {});
 });
 
 test('draw.shapes, object.update and object.delete do what the assistant tools did', async () => {
@@ -283,10 +309,10 @@ test('a command that fails says why in English and leaves the drawing as it was'
     ['image.crop', { x: 100, y: 100, width: 10, height: 10 }, /does not lie on the drawing, which is 64 × 48 px/],
     ['image.resize', { width: 4096, height: 4096 }, /at most 8 megapixels/],
     ['image.filter', { kind: 'sepia', brightness: 10 }, /go with kind adjust, not with sepia/],
-    ['image.rotate', { direction: 'right', by: 90 }, /it has no "by"/],
+    ['image.rotate', { direction: 'right', by: 90 }, /^image\.rotate: by is not a parameter\. It takes: direction\.$/],
     ['file.save', {}, /file\.save is not a command of the module: the session or the window carries it out/],
     ['view.zoomIn', {}, /not a command of the module/],
-    ['nothing.here', {}, /There is no command "nothing\.here"/],
+    ['nothing.here', {}, /^Unknown command nothing\.here\. Searching for commands without words gives all their names\.$/],
   ];
   for (const [id, params, error] of fails) {
     await assert.rejects(apply(id, params, doc, ctx), (thrown: Error) => { assert.match(thrown.message, error); assert.match(thrown.message, /^[A-Za-z0-9 .,;:()"'×\-[\]#]+$/); return true; }, id);
@@ -295,4 +321,57 @@ test('a command that fails says why in English and leaves the drawing as it was'
   const full = { ...newDocument(16, 16), operations: Array.from({ length: 2000 }, () => ({ type: 'brush' as const, points: [{ x: 1, y: 1 }], color: '#000000', size: 1, opacity: 1 })) };
   await assert.rejects(apply('draw.shapes', { shapes: [{ kind: 'brush', points: [{ x: 2, y: 2 }] }] }, full, ctx), /at most 2000 objects/);
   assert.equal(full.operations.length, 2000);
+});
+
+type Bundled = { create(): unknown; open(text: string, kind: string): Promise<void>; write(kind: string): Promise<string>; run(id: string, params: unknown): Promise<unknown>; separate?: unknown };
+/** The module as src/openaec-kit/bundle.mjs of the Blueprint makes it for openaec_session::js: one script with a global `openaec`. */
+async function bundle() {
+  const vite = createRequire(import.meta.url).resolve('vite');
+  const esbuild = createRequire(vite)('esbuild') as { build(options: object): Promise<{ outputFiles: { text: string }[] }> };
+  const { outputFiles } = await esbuild.build({
+    entryPoints: [fileURLToPath(new URL('../src/module/module.ts', import.meta.url))], bundle: true, write: false,
+    format: 'iife', globalName: 'openaec', platform: 'browser', target: 'es2023', charset: 'utf8', loader: { '.ifcx': 'json' },
+    define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'process.env.NODE_ENV': '"production"' },
+  });
+  return outputFiles[0].text;
+}
+
+test('without a window: the bundle runs in a bare engine and keeps one drawing (openaec_session::js::Script)', async () => {
+  const code = await bundle(), written: string[] = [];
+  assert.doesNotMatch(code, /@napi-rs|react-dom|@tauri-apps/);
+  // No window, no document, no canvas: only what the prelude of openaec-session gives as well.
+  const engine = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, atob, btoa, openaecHost: { writeText: (path: string, kind: string, text: string) => { written.push(`${kind} ${text.slice(0, 4)}`); return `/out/${path}`; } } });
+  vm.runInContext(code, engine);
+  const openaec = vm.runInContext('openaec', engine) as Bundled, plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+  assert.equal(vm.runInContext('typeof window + typeof document + typeof OffscreenCanvas', engine), 'undefinedundefinedundefined');
+  assert.equal(openaec.separate, undefined);
+  await openaec.create();
+  assert.equal(await openaec.run('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 20 }, color: '#dc2626', filled: true }, { kind: 'text', at: { x: 2, y: 30 }, text: 'AEC' }] }), null);
+  assert.equal(await openaec.run('image.rotate', { direction: 'right' }), null);
+  assert.deepEqual(plain(await openaec.run('document.inspect', {})), { name: 'Untitled', width: 800, height: 1200, background: '#ffffff', keepObjects: true, objects: 2,
+    tool: { color: '#1C1917', size: 8, opacity: 1, filled: false, font: 'sans-serif', bold: false } });
+  // What needs pixels says so, and changes nothing: a crop through the rectangle, a fill.
+  await assert.rejects(openaec.run('image.crop', { x: 790, y: 0, width: 10, height: 10 }), (error: Error) => error.message === 'image.crop needs the app: there is no renderer here.');
+  await assert.rejects(openaec.run('draw.fill', { at: { x: 5, y: 5 } }), (error: Error) => error.message === 'draw.fill needs the app: there is no renderer here.');
+  await assert.rejects(openaec.run('document.preview', { format: 'png' }), (error: Error) => /needs the app for a PNG/.test(error.message));
+  await assert.rejects(openaec.run('image.rotate', { direction: 'left', angle: 90 }), (error: Error) => error.message === 'image.rotate: angle is not a parameter. It takes: direction.');
+  await assert.rejects(openaec.run('file.save', {}), (error: Error) => /the session or the window carries it out/.test(error.message));
+  assert.match((plain(await openaec.run('document.preview', {})) as { svg: string }).svg, /^<svg [^>]*width="800" height="1200"/);
+  assert.deepEqual(plain(await openaec.run('file.export', { path: 'a.svg' })), { path: '/out/a.svg', format: 'svg' });
+  await assert.rejects(openaec.run('file.export', { path: 'a.png' }), (error: Error) => error.message === 'file.export as png needs the app: there is no renderer here. Export as svg or ifcx.');
+  // The file: the same drawing gives the same text, and the app reads it back.
+  const text = await openaec.write('ifcx');
+  assert.equal(await openaec.write('ifcx'), text);
+  const file = readIfcxText(text);
+  assert.equal(file.uri, undefined); // no picture of the whole without a renderer
+  assert.deepEqual([file.drawing!.width, file.drawing!.height, file.drawing!.operations.map(op => op.type)], [800, 1200, ['rectangle', 'text']]);
+  assert.deepEqual(file.drawing!.operations[0].type === 'rectangle' && [file.drawing!.operations[0].transform], [[0, 1, -1, 0, 800, 0]]);
+  await openaec.create();
+  await openaec.open(text, 'ifcx');
+  assert.equal(await openaec.write('ifcx'), text);
+  await assert.rejects(openaec.open('{', 'ifcx'));
+  assert.equal(await openaec.write('ifcx'), text, 'a file that is not understood leaves the drawing as it was');
+  await assert.rejects(openaec.open(text, 'png'), (error: Error) => error.message === 'Opening .png needs the app; without one this module opens .ifcx.');
+  await assert.rejects(openaec.write('ifcxb'), (error: Error) => /this module writes \.ifcx/.test(error.message));
+  assert.deepEqual(written, ['svg <svg']);
 });

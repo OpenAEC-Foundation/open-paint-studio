@@ -1,11 +1,13 @@
 // The module of Open Paint Studio: what each command of commands.json does to a drawing (issue #22). The screen, the
-// command line, an assistant and the API all come here through execute(id, params). It runs in the window and without
-// one, so nothing here or in what it imports touches window, document, React or @tauri-apps: pixels come from
-// `ctx.render`, and a file is written by `ctx.write`. A command never changes the drawing it gets; it gives a new one.
-import { documentSchema, operationSchema, type Operation, type PaintDocument, type Point } from '../../shared/document.js';
+// command line, an assistant and the API all come here. It runs in the window and without one (openaec_session::js, see
+// the end of this file), so nothing here or in what it imports touches window, document, React or @tauri-apps: pixels
+// come from `ctx.render`, and a file is written by `ctx.write`. A command never changes the drawing it gets; it gives a new one.
+import { documentSchema, newDocument, operationSchema, withIds, type Operation, type PaintDocument, type Point } from '../../shared/document.js';
+import { drawingIfcx, places, textOfIfcx, type Places } from '../../shared/ifcx.js';
 import { operationBounds, transformedOperation, withFills } from '../../shared/geometry.js';
 import { documentSvg } from '../../shared/svg.js';
 import { filterDocument, fixFills, flatten, recolorFill, transformDocument, type Render, type TransformAction } from '../documentCommands.js';
+import { openProject } from '../project.js';
 import list from './commands.json';
 
 export type Params = Record<string, unknown>;
@@ -14,7 +16,8 @@ export type Font = 'sans-serif' | 'serif' | 'monospace';
 export type Style = { color: string; size: number; opacity: number; filled: boolean; font: Font; bold: boolean };
 export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'svg' | 'ifcx' | 'ifcxb';
 export interface Context {
-  render: Render;
+  /** Draws the drawing on a canvas. Without one, a command that needs pixels says that it needs the app. */
+  render?: Render;
   /** The drawing scaled to width × height, as a PNG or JPEG data URL. document.preview needs it for a PNG. */
   capture?(doc: PaintDocument, width: number, height: number, type?: 'image/png' | 'image/jpeg'): Promise<string>;
   /** The tool in the app; left out, it is the one the app starts with. */
@@ -44,60 +47,83 @@ export const startStyle: Style = { color: '#1C1917', size: 8, opacity: 1, filled
 export const MAX_CAPTURE_CHARS = 30_000;
 const MAX_PIXELS = 8_388_608, MAX_OBJECTS = 2000;
 
-const kindOf = (value: unknown) => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value === 'number' ? Number.isInteger(value) ? 'integer' : 'number' : typeof value;
 const article = (word: string) => /^[aeiou]/.test(word) ? `an ${word}` : `a ${word}`;
-const listed = (names: string[]) => names.length ? names.join(', ') : 'no parameters';
+const isObject = (value: unknown): value is Params => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** What is wrong with a value for its schema, or null. `at` names the place, such as shapes[0].to. */
-function problem(value: unknown, schema: Schema, at: string): string | null {
-  const choices = schema.anyOf ?? schema.oneOf;
-  if (choices) {
-    const wrong = choices.map(choice => problem(value, choice, at));
-    if (wrong.every(Boolean)) return wrong[0];
+// The checks below are those of openaec_command (find, check, members and fits in lib.rs), word for word, so a wrong call
+// gets the same answer in the window as from the program without one. What Rust does not check yet (a pattern, the
+// length of a text or a list, a number that is not finite) is said in the same way.
+
+/** The command `id` of the list, or an error that names the ones that look like it (`find`). */
+export function findCommand(id: string): Command {
+  const command = byId.get(id);
+  if (command) return command;
+  const group = id.split('.')[0], near = commands.map(item => item.id).filter(item => item.split('.')[0] === group);
+  throw new Error(near.length ? `Unknown command ${id}. There are: ${near.join(', ')}.` : `Unknown command ${id}. Searching for commands without words gives all their names.`);
+}
+
+/** Whether an object has the parts it has to have, and no others (`members`). */
+function members(schema: Schema, given: Params, closed: boolean): string | null {
+  const known = schema.properties ?? {};
+  for (const name of schema.required ?? []) {
+    // `null` is an answer only where the schema says so; anywhere else it is the same as not given.
+    if (given[name] === undefined || (given[name] === null && fits(known[name] ?? {}, null) !== null)) return `${name} is required.`;
   }
-  if (typeof value === 'number' && !Number.isFinite(value)) return `${at} has to be a finite number.`;
-  if (schema.enum && !schema.enum.includes(value)) return `${at} is ${JSON.stringify(value)}, but has to be one of ${schema.enum.map(item => JSON.stringify(item)).join(', ')}.`;
-  const kinds = schema.type === undefined ? [] : Array.isArray(schema.type) ? schema.type : [schema.type], kind = kindOf(value);
-  if (kinds.length && !kinds.some(want => want === kind || (want === 'number' && kind === 'integer'))) return `${at} has to be ${kinds.map(article).join(' or ')}, not ${article(kind)}.`;
-  if (typeof value === 'number') {
-    if (schema.minimum !== undefined && value < schema.minimum) return `${at} is ${value}, but has to be at least ${schema.minimum}.`;
-    if (schema.maximum !== undefined && value > schema.maximum) return `${at} is ${value}, but has to be at most ${schema.maximum}.`;
-  }
-  if (typeof value === 'string') {
-    if (schema.minLength !== undefined && value.length < schema.minLength) return `${at} has to be at least ${schema.minLength} characters long.`;
-    if (schema.maxLength !== undefined && value.length > schema.maxLength) return `${at} has to be at most ${schema.maxLength} characters long.`;
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) return `${at} is ${JSON.stringify(value)}, which is not ${schema.description ?? `like ${schema.pattern}`}`.replace(/\.?$/, '.');
-  }
-  if (Array.isArray(value)) {
-    if (schema.minItems !== undefined && value.length < schema.minItems) return `${at} has to have at least ${schema.minItems} item${schema.minItems === 1 ? '' : 's'}.`;
-    if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${at} can have at most ${schema.maxItems} items.`;
-    if (schema.items) for (const [i, item] of value.entries()) { const wrong = problem(item, schema.items, `${at}[${i}]`); if (wrong) return wrong; }
-  }
-  if (kind === 'object') {
-    const fields = value as Params, known = schema.properties ?? {}, place = (name: string) => at ? `${at}.${name}` : name;
-    if (schema.additionalProperties === false) {
-      const unknown = Object.keys(fields).find(name => !Object.hasOwn(known, name));
-      if (unknown !== undefined) return `${at || 'It'} has no ${JSON.stringify(unknown)}. It takes ${listed(Object.keys(known))}.`;
+  for (const [name, value] of Object.entries(given)) {
+    if (value === undefined) continue; // JSON has no undefined: in JavaScript it is not given
+    if (!Object.hasOwn(known, name)) {
+      if (!closed) continue;
+      const names = Object.keys(known);
+      return `${name} is not a parameter. ${names.length ? `It takes: ${names.join(', ')}.` : 'It takes none.'}`;
     }
-    const missing = (schema.required ?? []).find(name => fields[name] === undefined);
-    if (missing) return `${place(missing)} is missing.`;
-    for (const [name, field] of Object.entries(fields)) {
-      if (field === undefined) continue;
-      const wrong = Object.hasOwn(known, name) ? problem(field, known[name], place(name)) : null;
-      if (wrong) return wrong;
-    }
+    if (value === null) continue;
+    const why = fits(known[name], value);
+    if (why !== null) return why.endsWith('.') ? `${name}: ${why}` : `${name} ${why}.`;
   }
   return null;
 }
 
-/** The parameters of a command after a look at commands.json; an Error that says what it takes when they are not right. */
+/** Whether a value fits the part of JSON Schema that commands use (`fits`): null, or what is wrong. */
+function fits(schema: Schema, value: unknown): string | null {
+  const ways = schema.anyOf ?? schema.oneOf;
+  if (ways) {
+    const why = ways.map(way => fits(way, value));
+    if (!why.some(wrong => wrong === null) && why.length) return why[0];
+  }
+  if (schema.enum && !schema.enum.some(choice => choice === value)) return `is one of ${JSON.stringify(schema.enum)}`;
+  const right = { string: typeof value === 'string', integer: Number.isInteger(value), number: typeof value === 'number', boolean: typeof value === 'boolean',
+    array: Array.isArray(value), object: isObject(value), null: value === null }[schema.type as string] ?? true;
+  if (!right) return `is a ${typeof schema.type === 'string' ? schema.type : 'value'}`;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'is a finite number';
+    if (schema.minimum !== undefined && value < schema.minimum) return `is at least ${schema.minimum}`;
+    if (schema.maximum !== undefined && value > schema.maximum) return `is at most ${schema.maximum}`;
+  }
+  if (typeof value === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) return `is at least ${schema.minLength} characters long`;
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) return `is at most ${schema.maxLength} characters long`;
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) return schema.description ? `is ${schema.description.split(/[;.](?: |$)/)[0]}` : `matches ${schema.pattern}`; // its description says what it looks like
+  }
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) return `has at least ${schema.minItems} item${schema.minItems === 1 ? '' : 's'}`;
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) return `has at most ${schema.maxItems} items`;
+    if (schema.items) for (const item of value) { const why = fits(schema.items, item); if (why !== null) return why; }
+  }
+  return isObject(value) ? members(schema, value, schema.additionalProperties === false) : null;
+}
+
+/** Leaves out what is null: that is the same as not given. */
+const given = (value: unknown): unknown => Array.isArray(value) ? value.map(given)
+  : isObject(value) ? Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null && item !== undefined).map(([name, item]) => [name, given(item)])) : value;
+
+/** The parameters of a command once they are checked against commands.json (`check`), without what is null. */
 export function checkParams(id: string, params: unknown = {}): Params {
-  const command = byId.get(id);
-  if (!command) throw new Error(`There is no command ${JSON.stringify(id)}. Search the list of commands for the right name.`);
-  if (kindOf(params) !== 'object') throw new Error(`${id}: the parameters have to be an object, not ${article(kindOf(params))}.`);
-  const wrong = problem(params, command.params, '');
-  if (wrong) throw new Error(`${id}: ${wrong.replace(/^It has/, 'it has')}`);
-  return params as Params;
+  const command = findCommand(id);
+  if (params === null || params === undefined) return {};
+  if (!isObject(params)) throw new Error(`${command.id}: the parameters are a JSON object.`);
+  const why = members(command.params, params, true);
+  if (why !== null) throw new Error(`${command.id}: ${why}`);
+  return given(params) as Params;
 }
 
 const style = (ctx: Context): Style => ({ ...startStyle, ...ctx.style });
@@ -163,7 +189,7 @@ function shapeOperation(shape: Shape, tool: Style, i: number): Operation {
 const turns: Record<string, TransformAction> = { right: 'rotate', left: 'rotateLeft', horizontal: 'flip', vertical: 'flipVertical' };
 const extensions: Record<string, ExportFormat> = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', webp: 'webp', svg: 'svg', ifcx: 'ifcx', ifcxb: 'ifcxb' };
 
-type Handler = (params: Params, doc: PaintDocument, ctx: Context) => Result | Promise<Result>;
+type Handler = (params: Params, doc: PaintDocument, ctx: Context & { render: Render }) => Result | Promise<Result>;
 const handlers: Record<string, Handler> = {
   'document.inspect': (_, doc, ctx) => ({ value: {
     name: doc.name, width: doc.width, height: doc.height, background: doc.background, keepObjects: doc.retainVectors, objects: doc.operations.length, tool: style(ctx),
@@ -174,7 +200,7 @@ const handlers: Record<string, Handler> = {
   },
   'document.preview': async ({ format = 'svg', size = 256 }, doc, ctx) => {
     if (format === 'svg') return { value: { svg: documentSvg(await fixFills(doc, ctx.render)), width: doc.width, height: doc.height } };
-    if (!ctx.capture) throw new Error('document.preview: there is nothing here that makes a PNG; ask for format svg.');
+    if (!ctx.capture) throw new Error('document.preview needs the app for a PNG: there is no renderer here. Ask for format svg.');
     let scale = Math.min(1, (size as number) / Math.max(doc.width, doc.height));
     for (let attempt = 0; attempt < 6; attempt++, scale /= 2) {
       const width = Math.max(1, Math.round(doc.width * scale)), height = Math.max(1, Math.round(doc.height * scale));
@@ -263,7 +289,75 @@ export const moduleCommands: ReadonlySet<string> = new Set(Object.keys(handlers)
  * is to tell. Throws an Error in English that says what was wrong; then nothing changed.
  */
 export async function apply(id: string, params: Params | undefined, doc: PaintDocument, ctx: Context): Promise<Result> {
-  const handler = handlers[id];
-  if (!handler) throw new Error(byId.has(id) ? `${id} is not a command of the module: the session or the window carries it out.` : `There is no command ${JSON.stringify(id)}. Search the list of commands for the right name.`);
-  return handler(checkParams(id, params ?? {}), doc, ctx);
+  const command = findCommand(id), handler = handlers[id];
+  if (!handler) throw new Error(`${id} is not a command of the module: the session or the window carries it out.`);
+  const checked = checkParams(command.id, params);
+  // Without a window there is no canvas: what needs pixels says so, and the rest works.
+  const render: Render = ctx.render ?? (() => Promise.reject(new Error(`${id} needs the app: there is no renderer here.`)));
+  return handler(checked, doc, { ...ctx, render });
+}
+
+// The program without a window (openaec_session::js::Script) bundles this file with src/openaec-kit/bundle.mjs and calls
+// create, open, write and run on the global `openaec`. The module keeps one drawing for it: the one in front. Files,
+// tabs and undo are the session's. There is no canvas there unless the host gives one with `provide`.
+let current: PaintDocument = newDocument();
+/** Where the parts of the drawing are in the file it came from, so they stay there. */
+let placesInFile: Places = places;
+let host: Context = {};
+
+/** What the host has: a renderer and the rest of the context. Without one, what needs pixels says it needs the app. */
+export function provide(context: Partial<Context>): void {
+  host = { ...host, ...context };
+}
+/** The drawing in front. */
+export const currentDocument = (): PaintDocument => current;
+const noRenderer = (what: string): Render => () => Promise.reject(new Error(`${what} needs the app: there is no renderer here.`));
+
+export function create(): void {
+  current = newDocument();
+  placesInFile = places;
+}
+
+/** Takes the drawing out of an .ifcx (or .ifcxb, as `data:;base64,…`). Throws when it is not understood; then nothing changed. */
+export async function open(text: string, kind: string): Promise<void> {
+  if (kind !== 'ifcx' && kind !== 'ifcxb') throw new Error(`Opening .${kind} needs the app; without one this module opens .ifcx.`);
+  let content = text;
+  if (text.startsWith('data:')) {
+    const bytes = Uint8Array.from(atob(text.slice(text.indexOf(',') + 1)), character => character.charCodeAt(0));
+    content = await textOfIfcx(bytes).catch((error: unknown) => {
+      throw new Error(bytes[0] === 0x1f && typeof DecompressionStream === 'undefined' ? `Opening .${kind} needs the app: it cannot unpack it here.` : error instanceof Error ? error.message : String(error));
+    });
+  }
+  const { doc, file } = await openProject(content, host.render ?? noRenderer('Opening a drawing with an unfinished fill'));
+  current = doc;
+  placesInFile = file.places;
+}
+
+/** The drawing as the text of an .ifcx. The same drawing gives the same text. */
+export async function write(kind: string): Promise<string> {
+  if (kind !== 'ifcx') throw new Error(`Writing .${kind} is not possible here; this module writes .ifcx.`);
+  return ifcxText(current, placesInFile);
+}
+async function ifcxText(drawing: PaintDocument, at: Places): Promise<string> {
+  const doc = host.render ? await fixFills(drawing, host.render) : drawing, uri = host.render ? (await host.render(doc)).toDataURL('image/png') : '';
+  const file = drawingIfcx(doc, uri, at);
+  // Without a renderer there is no picture of the whole. The drawing itself is complete; the app makes the picture when it saves.
+  return JSON.stringify(uri ? file : { ...file, data: file.data.filter(node => node.path !== at.image) });
+}
+
+/** A command of the module on the drawing in front; what it tells, or null. */
+export async function run(id: string, params: Params): Promise<unknown> {
+  const { doc, value } = await apply(id, params, current, { ...host, write: host.write ?? writeWithHost });
+  // Every object gets a name of its own, as in the app, so it keeps its place in the file.
+  if (doc) current = withIds(doc);
+  return value ?? null;
+}
+
+/** file.export without a window: the files of the session (openaecHost), as SVG or IFCX. The others need pixels. */
+async function writeWithHost({ path, format, overwrite, doc }: { path: string; format: ExportFormat; overwrite: boolean; doc: PaintDocument }): Promise<string> {
+  const files = (globalThis as { openaecHost?: { writeText(path: string, kind: string, text: string, overwrite?: boolean): string | Promise<string> } }).openaecHost;
+  if (!files) throw new Error('file.export: files cannot be written here.');
+  if (format === 'svg') return files.writeText(path, 'svg', documentSvg(await fixFills(doc, host.render ?? noRenderer('file.export of a drawing with an unfinished fill'))), overwrite);
+  if (format === 'ifcx') return files.writeText(path, 'ifcx', await ifcxText(doc, places), overwrite);
+  throw new Error(`file.export as ${format} needs the app: there is no renderer here. Export as svg or ifcx.`);
 }
