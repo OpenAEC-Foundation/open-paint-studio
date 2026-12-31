@@ -49,11 +49,12 @@ The app only connects to the internet in these cases:
 | When | Address | What is sent |
 | --- | --- | --- |
 | Installing on Windows, only when Microsoft Edge WebView2 is missing | Microsoft's WebView2 download | the installer contains Microsoft's WebView2 bootstrapper (`webviewInstallMode`: `embedBootstrapper`), which downloads and installs the WebView2 runtime. Microsoft's privacy statement applies to it |
-| You click the OpenAEC-Blueprint link at the bottom of Settings | `github.com` | an ordinary request for that page, opened in a new window, only when you click it; nothing from the app |
+| You click the OpenAEC-Blueprint link at the bottom of Settings | `github.com` | an ordinary request for that page, only when you click it; nothing from the app |
 
 The app window itself (WebView2 on Windows, WebKit on macOS and Linux) is a
 component of your operating system, maintained by its vendor under the
-vendor's own terms.
+vendor's own terms; it may contact that vendor on its own, for example for
+updates.
 
 Addresses that only appear as identifiers inside saved files, and are never
 contacted: the IFCX schema release on `github.com`
@@ -61,9 +62,9 @@ contacted: the IFCX schema release on `github.com`
 written into the `imports` of every `.ifcx` file Paint saves. The schema is
 also written out in full in the file, so it opens offline.
 
-What a saved `.ifcx` file says about where it comes from: its header names
-`OpenAEC Paint Studio` and the app version as author. It contains no user
-name, computer name or timestamp.
+When Paint creates an `.ifcx` file, its header names `OpenAEC Paint Studio`
+and the app version as author, with no user name, computer name or timestamp.
+An `.ifcx` file from another tool keeps that tool's header.
 
 ### Local only, never the internet
 
@@ -94,13 +95,17 @@ Both live in the data folder of the app window, under the app identifier
 - **Windows:** `%LOCALAPPDATA%\org.openaec.paint-studio\`
 - **Linux:** `~/.local/share/org.openaec.paint-studio/` (or
   `$XDG_DATA_HOME/org.openaec.paint-studio/`)
+- **Snap:** typically
+  `~/snap/open-paint-studio/current/.local/share/org.openaec.paint-studio/`
 - **macOS:** the app data that macOS keeps for the system webview of the app
   with identifier `org.openaec.paint-studio`.
 
 To delete it:
 
 - closing a tab deletes its draft;
-- the Windows uninstaller offers **Delete the application data**;
+- the Windows uninstaller offers a **Delete the application data** checkbox
+  (not ticked by default; a silent uninstall, such as `winget uninstall`, keeps
+  the data);
 - or delete the folder above yourself.
 
 None of this is sent to us or anyone else. We hold no data about you, so
@@ -108,8 +113,11 @@ there is nothing to request, correct or delete at our side.
 
 ## The SuperCloud workplace
 
-This section is only about the separate SuperCloud web build. It is not in
-the desktop installers.
+This section is only about the separate SuperCloud web build. The Docs
+connection and the assistant work only there. The desktop app contains the
+same editor code, but it does not install the assistant entry point, has no
+SuperCloud host to talk to, cannot open or save Docs files, and makes no
+connection to the SuperCloud.
 
 In the SuperCloud, Paint runs inside the workplace page of your SuperCloud
 environment, in a sandboxed frame. Apart from loading its own files from the
@@ -126,14 +134,20 @@ What Paint passes to the SuperCloud:
   (`paint_` tools, listed in `mcp-tools.json` next to the bundle):
   - reading: the state of the drawing (name, size, background, number of
     layers, the active tool, the name and version of the open Docs file), the
-    layers (kind, colour, size, position, and text up to 200 characters), and a small preview image
-    of the canvas (`paint_vastleggen`: a PNG or JPEG data URL of at most
-    30,000 characters);
+    layers (kind, colour, size, position, and text up to 200 characters), and
+    a small preview image of the canvas (`paint_vastleggen`: a PNG or JPEG
+    data URL of at most 30,000 characters);
   - changing: drawing, editing and deleting layers, crop, resize, rotate,
-    flip, filters, a new drawing, undo, and saving to Docs. Paint marks every tool
-    that changes something with `"bevestigen": true`, so that the SuperCloud
-    asks you before it runs it. Every change is one step in the history, so
-    Ctrl+Z undoes it.
+    flip, filters, a new drawing, undo, and saving to Docs.
+
+Paint marks every tool that changes something with `"bevestigen": true`,
+which tells the SuperCloud to ask you before it runs it; the SuperCloud does
+the asking, not Paint. Every change to the drawing is one step in the history,
+so Ctrl+Z undoes it. Saving to Docs makes a new version or file in Docs, which
+Ctrl+Z does not undo. The reading tools run without a separate question: they
+are only used when you ask the SuperCloud assistant for something while Paint
+is open in your environment. Opening and saving files in Docs happens only
+when you choose to.
 
 Everything that happens after that, in the SuperCloud, is done by the operator
 of the SuperCloud, OpenAEC Studio BV, as processor for the customer that owns
@@ -153,8 +167,10 @@ In short, as stated on those pages:
 - by default only AI models in the EU are used; models outside the EU must be
   enabled explicitly. Customer data is not used to train models (security
   page);
-- after the agreement ends the customer can export its data for 30 days, after
-  which the personal data is deleted (data processing agreement).
+- the environment includes functions to export and delete data; after the
+  agreement ends the customer can export its data for 30 days, after which the
+  personal data is deleted, including from backups once their retention period
+  ends, unless the law requires keeping it (data processing agreement).
 
 Those pages, not this one, are authoritative for the SuperCloud. Questions
 about data in a SuperCloud environment go to the customer that owns it.
@@ -164,10 +180,14 @@ about data in a SuperCloud environment go to the customer that owns it.
 - Read the content security policy in `src-tauri/tauri.conf.json`.
 - List every internet address in the source:
   `git grep -n "https\?://" -- src src-tauri/src services shared`.
+  Besides the addresses above, it also shows licence texts, font credits, the
+  SVG namespace and local development ports; the app never contacts them.
 - Build the app from this repository; the release workflow builds the
   installers from the same source.
 - Watch the network traffic of the app with a firewall or a proxy: without
-  clicking the link above, it makes no connection.
+  clicking the link above, Paint itself makes no connection. The WebView2 or
+  WebKit runtime may contact its own vendor (for example for its updates);
+  Paint does not control that.
 
 ## Contact
 
