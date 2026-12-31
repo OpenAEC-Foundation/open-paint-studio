@@ -100,6 +100,14 @@ An `.ifcx` file from another tool keeps that tool's header.
   Switch off *Let AI assistants use Paint* to stop that; it counts from the
   next command. When the OpenAEC launcher is installed, it decides this for
   all OpenAEC apps, and the app only shows its choice.
+- **A picture of the window.** An assistant can ask for a screenshot of the
+  Paint window (`app.screenshot`). It shows what the window shows at that
+  moment: the drawing, the file names of all open tabs, and any dialog that is
+  open. It goes to the assistant, and so to its provider when that is an
+  online service.
+- An assistant gives no path to another computer: Paint refuses `\\server\share`
+  and similar paths from an assistant before it looks at them, so Windows does
+  not connect to that server, unless you chose a folder on that share yourself.
 - The AI client you connect is not part of Paint: if that client uses an
   online AI service, what it reads or sends through Paint's tools is processed
   by that provider under your own agreement with that provider.
