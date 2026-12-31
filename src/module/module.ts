@@ -4,8 +4,9 @@
 import script from 'canvaskit-wasm/bin/full/canvaskit.js?raw';
 import wasm from 'canvaskit-wasm/bin/full/canvaskit.wasm?url';
 import { measureTextWith } from '../../shared/geometry.js';
-import { bytesOfDataUrl } from '../headless/bytes.js';
+import { bytesOfDataUrl } from '../../shared/base64.js';
 import { loadCanvasKit } from '../headless/canvaskit.js';
+import { emptyCanvas } from '../headless/empty.js';
 import { bundledFonts } from '../headless/fonts.js';
 import { makeRenderer, type Renderer } from '../headless/renderer.js';
 import * as commands from './commands.js';
@@ -23,7 +24,7 @@ async function draw<T>(use: (renderer: Renderer) => Promise<T>): Promise<T> {
   }
 }
 commands.provide({
-  render: doc => draw(it => it.render(doc)),
+  render: async doc => emptyCanvas(doc) ?? draw(it => it.render(doc)),
   capture: (doc, width, height, type) => draw(it => it.capture(doc, width, height, type)),
   encode: (doc: Parameters<Renderer['encode']>[0], format: Parameters<Renderer['encode']>[1]) => draw(it => it.encode(doc, format)),
   decode: (bytes: Uint8Array) => draw(it => it.decode(bytes)),

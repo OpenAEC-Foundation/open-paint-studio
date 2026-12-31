@@ -4,7 +4,7 @@ import type { CanvasKit, Image } from 'canvaskit-wasm';
 import { drawOperation, embeddedImage, type PaintDocument } from '../../shared/document.js';
 import type { RenderedCanvas } from '../documentCommands.js';
 import { Canvas2D, Typesetter, type Fonts } from './canvas.js';
-import { bytesOfDataUrl, toBase64 } from './bytes.js';
+import { bytesOfDataUrl, toBase64 } from '../../shared/base64.js';
 import { imageHeader, wholePng } from './images.js';
 
 export type PixelFormat = 'png' | 'jpeg' | 'webp';

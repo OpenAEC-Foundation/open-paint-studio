@@ -9,7 +9,7 @@ import sansBold from './fonts/LiberationSans-Bold.ttf.gz?url';
 import sans from './fonts/LiberationSans-Regular.ttf.gz?url';
 import serifBold from './fonts/LiberationSerif-Bold.ttf.gz?url';
 import serif from './fonts/LiberationSerif-Regular.ttf.gz?url';
-import { bytesOfDataUrl } from './bytes.js';
+import { bytesOfDataUrl } from '../../shared/base64.js';
 import type { Fonts } from './canvas.js';
 
 const files: Record<string, string> = { 'sans-serif': sans, 'sans-serif bold': sansBold, serif, 'serif bold': serifBold, monospace: mono, 'monospace bold': monoBold };

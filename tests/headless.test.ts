@@ -159,6 +159,9 @@ test('the program without a window: only what needs pixels or the width of text 
   assert.equal(vm.runInContext('typeof window + typeof document + typeof process + typeof Buffer + typeof ImageData', engine), 'undefined'.repeat(5));
   assert.equal(call('separate'), '[]');
   call('create');
+  // What the session asks of every new drawing: its file, with a picture that is white.
+  const [, start] = /"(data:image\/png;base64,[^"]+)"/.exec(call('write', 'ifcx'))!, sheet = createCanvas(1200, 800), paper = sheet.getContext('2d');
+  paper.drawImage(await loadImage(Buffer.from(start.split(',')[1], 'base64')), 0, 0); assert.ok(paper.getImageData(0, 0, 1200, 800).data.every(value => value === 255));
   run('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 20, y: 20 }, to: { x: 200, y: 150 }, color: '#2563eb', size: 6 }, { kind: 'text', at: { x: 30, y: 200 }, text: 'Größe ≥ 3', size: 40, bold: true }] });
   run('image.rotate', { direction: 'right' }); run('image.rotate', { direction: 'left' }); run('document.inspect'); run('document.preview');
   assert.equal(compiled(), 0);
