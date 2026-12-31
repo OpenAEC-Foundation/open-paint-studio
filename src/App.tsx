@@ -19,7 +19,7 @@ import { onDraftsCleared, baseName, chooseFiles, choosePath, disk, readFrom, wit
 import { labels, type Label } from './labels';
 import { helpTexts } from './helpTexts';
 import { follow, handlesOf, isAttached, onTop, operationBounds, moveBack, moveEnd, moveInView, reshape, scaleInView, transformPoint, type Handle, transformedOperation, visibleBounds, withFills, type Matrix, type Bounds } from '../shared/geometry';
-import { transformDocument, filterDocument, fixFills, recolorFill, type TransformAction, type FilterKind } from './documentCommands';
+import { fixFills, recolorFill } from './documentCommands';
 import { documentSvg } from '../shared/svg';
 import type { Adjustments } from '../shared/adjustments';
 import { decodeFile, bytesToDataUrl, supportedFormats, imageFileAccept } from './images';
@@ -30,6 +30,10 @@ import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersi
 import { isPlatformBuild, publicAsset } from './supercloud/platform';
 import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, logoOperation, rasteriseLogo, type HouseStyle } from './huisstijl';
 import HuisstijlDialog from './components/HuisstijlDialog';
+import { apply, type Context, type Params } from './module/module';
+import { execute, NotNow, onCommand, Told, type About, type By } from './openaec-kit/session';
+import { aboutLabels, atOnce, changesDrawing, startPaintSession, type Bridge } from './paintSession';
+import { match } from './keys';
 
 type Tool = Exclude<Operation['type'], 'image'> | 'picker' | 'crop' | 'select';
 const tools: { id: Tool; key: string; icon: ComponentType<{ size?: number }> }[] = [
@@ -552,6 +556,64 @@ export default function App() {
     finally { setBusy(false); }
   }, [encode, prepare, twice, fail, notify, t]);
   const exportPng = () => exportAs('png');
+  /** What the session says, in the language of the app. */
+  const tell = useCallback((message: string, wrong: boolean, about?: About) => {
+    const text = about ? t(aboutLabels[about]) : message;
+    if (wrong) fail(new Error(text)); else notify(text);
+  }, [fail, notify, t]);
+  /**
+   * Everything the person does with a button, a menu or a key goes in here, as a command of commands.json (issue #22). A command
+   * of the module that changes the drawing shows at once that Paint is busy, as before: a key or a second click right after it
+   * is left alone. True when it was done.
+   */
+  const command = useCallback((id: string, params: Params = {}): Promise<boolean> => {
+    const marks = changesDrawing(id) && !atOnce.has(id);
+    if (marks) startBusy();
+    return execute(id, params).then(() => true, (error: unknown) => {
+      if (error instanceof Told) tell(error.message, true, error.about);
+      else if (!(error instanceof NotNow)) fail(error);
+      return false;
+    }).finally(() => { if (marks) setBusy(false); });
+  }, [fail, startBusy, tell]);
+  /** What a command of the module needs from the window: the renderer and the tool. */
+  const context = (): Context => ({ render: renderDocument, style: { color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled, font: live.current.textFont, bold: live.current.textBold } });
+  // The session reads the window through this ref (paintSession.ts), so it always gets the functions of the last render.
+  const bridge = useRef<Bridge>(null!);
+  bridge.current = {
+    doc: () => live.current.doc,
+    name: () => live.current.doc.name,
+    async run(id, params) {
+      if (!changesDrawing(id)) return (await apply(id, params, live.current.doc, context())).value ?? null;
+      // As before: the background and Clear go in at once; the rest after the text being typed and the fills that are coming.
+      const direct = atOnce.has(id);
+      try {
+        const { id: tab, base } = direct ? { id: live.current.tabId, base: live.current.doc } : await prepare();
+        const { doc: next, value } = await apply(id, params, base, context());
+        const keepsSelection = id === 'canvas.background' || (id === 'canvas.keepObjects' && params.keep === true);
+        if (next && finish(tab, base, next) && !keepsSelection) setSelection(null);
+        return value ?? null;
+      } finally { if (!direct) setBusy(false); }
+    },
+    mayDrop: () => ask('closeConfirm', 'closeWithoutSaving'),
+    before: async () => { await applyText(); await fills.current.last; },
+    say: tell,
+  };
+  /** What the commands that need the window do: Paint's own functions (filled in below, with every render). */
+  const app = useRef<Record<string, (params: Params, by: By) => unknown>>({});
+  useEffect(() => {
+    void startPaintSession(() => bridge.current);
+    const to = (id: string) => (params: Params, by: By) => app.current[id](params, by);
+    const ends = [
+      onCommand('file.new', to('file.new')), onCommand('file.open', to('file.open')), onCommand('file.save', to('file.save')), onCommand('file.saveAs', to('file.saveAs')), onCommand('file.close', to('file.close')),
+      onCommand('edit.undo', to('edit.undo')), onCommand('edit.redo', to('edit.redo')), onCommand('document.select', to('document.select')), onCommand('document.inspect', to('document.inspect')),
+      onCommand('view.zoomIn', to('view.zoomIn')), onCommand('view.zoomOut', to('view.zoomOut')), onCommand('view.zoom', to('view.zoom')), onCommand('view.fit', to('view.fit')), onCommand('view.actualSize', to('view.actualSize')),
+      onCommand('view.grid', to('view.grid')), onCommand('view.inspector', to('view.inspector')), onCommand('view.focus', to('view.focus')), onCommand('view.ribbon', to('view.ribbon')),
+      onCommand('app.theme', to('app.theme')), onCommand('app.language', to('app.language')),
+      onCommand('tool.select', to('tool.select')), onCommand('tool.style', to('tool.style')), onCommand('tool.smaller', to('tool.smaller')), onCommand('tool.larger', to('tool.larger')),
+      onCommand('selection.all', to('selection.all')), onCommand('selection.delete', to('selection.delete')), onCommand('selection.applyStyle', to('selection.applyStyle')),
+    ];
+    return () => ends.forEach(end => end());
+  }, []);
   const fit = useCallback(() => {
     const box = workspace.current?.getBoundingClientRect();
     if (box) setZoom(Math.max(10, Math.min(400, Math.floor(Math.min((box.width - 48) / doc.width, (box.height - 112) / doc.height) * 100))));
@@ -629,34 +691,19 @@ export default function App() {
         if ((e.target as HTMLElement).matches('input, textarea, select')) (e.target as HTMLElement).blur();
         return;
       }
-      const target = e.target as HTMLElement, typing = target.closest('textarea, select, input:not([type=range], [type=checkbox], [type=color])') !== null, command = (e.ctrlKey || e.metaKey) && ['s', 'o'].includes(e.key.toLowerCase());
-      if (command) e.preventDefault(); // never the page of the browser itself
+      const target = e.target as HTMLElement, typing = target.closest('textarea, select, input:not([type=range], [type=checkbox], [type=color])') !== null, fileKey = (e.ctrlKey || e.metaKey) && ['s', 'o'].includes(e.key.toLowerCase());
+      if (fileKey) e.preventDefault(); // never the page of the browser itself
       // Saving works while typing too; the other keys belong to the field. A slider only needs the arrows.
-      if (target.closest('dialog') || modal || fileOpen || busy || question || objectDrag.current || (typing && !command)) return;
-      if(e.key==='Delete' && selection!==null && tool==='select' && !(e.target as HTMLElement).closest('.document-tabs')){e.preventDefault();void removeSelected();return;}
-      if(e.key==='F11'){e.preventDefault();setFocus(value=>!value);return;}
-      if (e.ctrlKey || e.metaKey) {
-        const key = e.key.toLowerCase();
-        if (['a', 's', 'o', 'z', 'y'].includes(key)) e.preventDefault();
-        if (key === 'a') {
-          window.getSelection()?.removeAllRanges();
-          gesture.current = null; objectDrag.current = null; setTransient(null);
-          clearPreview();
-          setTool('select'); setSelection('all');
-        }
-        if (key === 's') { if (e.shiftKey && docsHost) openSaveAs(); else void save(e.shiftKey); }
-        if (key === 'o') chooseFile();
-        if (key === 'z') e.shiftKey ? redo() : undo();
-        if (key === 'y') redo();
-      } else {
-        const selected = tools.find(item => item.key.toLowerCase() === e.key.toLowerCase());
-        if (selected) {setTool(selected.id);if(selected.id==='text'&&size<24)setSize(32);}
-        if (e.key === '[') setSize(s => Math.max(1, s - 1));
-        if (e.key === ']') setSize(s => Math.min(200, s + 1));
-      }
+      if (target.closest('dialog') || modal || fileOpen || busy || question || objectDrag.current || (typing && !fileKey)) return;
+      if(e.key==='Delete' && selection!==null && tool==='select' && !(e.target as HTMLElement).closest('.document-tabs')){e.preventDefault();void command('selection.delete');return;}
+      if(e.key==='F11'){e.preventDefault();void command('view.focus');return;}
+      if ((e.ctrlKey || e.metaKey) && ['a', 's', 'o', 'z', 'y'].includes(e.key.toLowerCase())) e.preventDefault();
+      // Delete and F11 count only as above (keys.ts).
+      const key = match(e);
+      if (key && key.command !== 'selection.delete' && key.command !== 'view.focus') void command(key.command, key.params);
     };
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
-  }, [save, undo, redo, modal, fileOpen, busy, question, answer, selection,tool,commit,doc,size,docsHost,openSaveAs]);
+  }, [command, modal, fileOpen, busy, question, answer, selection, tool]);
 
   const presses = useRef<{ before?: Press; last?: Press }>({});
   useEffect(() => {
@@ -806,7 +853,7 @@ export default function App() {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     // A click without dragging: a shape nobody can see, or a crop to a few pixels.
     if (op && 'from' in op && Math.hypot(op.to.x - op.from.x, op.to.y - op.from.y) < 3 * 100 / zoom) return;
-    if (op) { try { if (tool === 'crop' && 'from' in op) void transform('crop', op.from, op.to); else void add(op); } catch (error) { fail(error); } }
+    if (op) { try { if (tool === 'crop' && 'from' in op) cropTo(op.from, op.to); else void add(op); } catch (error) { fail(error); } }
   }
   /** The end of a line from `from` towards `to`, in steps of 45°. */
   function straight(from:Point,to:Point):Point{
@@ -869,19 +916,20 @@ export default function App() {
   async function clearCanvas(){
     const id=live.current.tabId;
     if(!await ask('clearConfirm','clear')||live.current.tabId!==id)return;
-    dropFills(id);commit({...live.current.doc,operations:[]});setSelection(null);
+    dropFills(id);void command('canvas.clear');
   }
-  async function transform(action:TransformAction,from?:Point,to?:Point){
+  /** A command on the whole image, as the buttons always did: not while Paint is busy, and the window it came from closes. */
+  function imageCommand(id:string,params:Params,then?:()=>void){
     if(live.current.busy)return;
-    try{
-      const {id,base}=await prepare();
-      if(finish(id,base,await transformDocument(base,action,renderDocument,{width:newWidth,height:newHeight,from,to})))setSelection(null);
-      setModal('');if(action==='crop')setTool('brush');
-    }catch(error){fail(error);}finally{setBusy(false);}
+    void command(id,params).then(done=>{if(done){setModal('');then?.();}});
   }
-  async function filterImage(kind:FilterKind){
+  /** The rectangle dragged with the crop tool, on the canvas. */
+  function cropTo(from:Point,to:Point){
     if(live.current.busy)return;
-    try{const {id,base}=await prepare();if(finish(id,base,await filterDocument(base,kind,renderDocument,corrections)))setSelection(null);setModal('');}catch(error){fail(error);}finally{setBusy(false);}
+    const {doc}=live.current,x=Math.max(0,Math.min(doc.width,Math.min(from.x,to.x))),y=Math.max(0,Math.min(doc.height,Math.min(from.y,to.y)));
+    const width=Math.min(doc.width,Math.max(from.x,to.x))-x,height=Math.min(doc.height,Math.max(from.y,to.y))-y;
+    if(width<1||height<1){fail(new Error('Select a crop region first'));return;}
+    imageCommand('image.crop',{x,y,width,height},()=>setTool('brush'));
   }
   /** The logo of the house style as an image object of its own, bottom right; one step to undo. */
   async function insertLogo(){
@@ -896,11 +944,6 @@ export default function App() {
       await add(logoOperation(png,live.current.doc));
       if(vector)setTool('select'); // shows it selected, ready to move
     }catch(error){fail(error);}
-  }
-  async function setVectorMode(enabled:boolean){
-    try{const {id,base:doc}=await prepare();
-    if(enabled){finish(id,doc,{...doc,retainVectors:true});return;}
-    const image=await renderDocument({...doc,background:'transparent'});finish(id,doc,{...doc,retainVectors:false,operations:doc.operations.length?[{type:'image',data:image.toDataURL('image/png'),sourceSize:{width:doc.width,height:doc.height}}]:[]});setSelection(null);}catch(error){fail(error);}finally{setBusy(false);}
   }
   async function showFormats(){setModal('formats');if(formats.length)return;setBusy(true);try{setFormats((await supportedFormats()).formats);}catch(error){fail(error);}finally{setBusy(false);}}
   /** Open an image or IFCX project in a tab; returns the new document and what to tell the user, or null when nothing was opened. */
@@ -1037,11 +1080,16 @@ export default function App() {
     void applyText(); // the text being typed stays in its own drawing
     showTab(allTabs(), id);
   }
-  async function closeTab(id: string, event: { detail: number }) {
+  /** The cross of a tab: file.close for the tab in front. Another tab closes without coming in front, as it always did. */
+  function closeTabButton(id: string, event: { detail: number }) {
+    if (event.detail > 1) return; // the second half of a double click: the next tab has moved under the pointer
+    if (id === live.current.tabId) void command('file.close'); else void closeTab(id, event);
+  }
+  async function closeTab(id: string, event: { detail: number }, discard = false) {
     if (event.detail > 1) return; // the second half of a double click: the next tab has moved under the pointer
     if (live.current.busy) { notify(t('processing')); return; }
     const typing = id === live.current.tabId && live.current.textBox !== null && live.current.text.trim() !== '';
-    if (typing || fills.current.jobs.some(job => job.id === id) || isUnsaved(allTabs().find(item => item.id === id)!)) {
+    if (!discard && (typing || fills.current.jobs.some(job => job.id === id) || isUnsaved(allTabs().find(item => item.id === id)!))) {
       if (id !== live.current.tabId) { void applyText(); showTab(allTabs(), id); } // show what the question is about
       if (!await ask('closeConfirm', 'closeWithoutSaving')) return;
     }
@@ -1063,85 +1111,142 @@ export default function App() {
     void applyText(); draft.current.closed.delete(tab.id);
     showTab([...allTabs().slice(0, index), tab, ...allTabs().slice(index)], tab.id);
   }
-  const safeZoom = (value: number) => setZoom(Math.max(10, Math.min(400, value)));
+  const zoomWithin = (value: number) => Math.max(10, Math.min(400, value));
   // Forms run their action from the button or Enter: the workplace frame blocks form submission (Dialog.tsx).
-  const newForm = formActions(() => { if (live.current.busy) { notify(t('processing')); return; } try { const next = { ...newDocument(newWidth, newHeight, newName), background: newBackground }; openTab(next); setModal(''); } catch (error) { fail(error); } });
-  const resizeForm = formActions(() => void transform('resize'));
+  const newForm = formActions(() => { if (live.current.busy) { notify(t('processing')); return; } void command('file.new', { name: newName, width: newWidth, height: newHeight, background: newBackground }).then(done => { if (done) setModal(''); }); });
+  const resizeForm = formActions(() => imageCommand('image.resize', { width: newWidth, height: newHeight }));
   const saveAsForm = formActions(() => void submitSaveAs());
+  /** The object that is selected gets the color, size, opacity, filling and font of the tool. */
+  function applyStyle(){
+    const selectedOperation=typeof selection==='number'?doc.operations[selection]:undefined;
+    if(!selectedOperation)return;
+    if(!('color' in selectedOperation))return;if(selectedOperation.type==='fill'){void recolorSelected();return;}const op={...selectedOperation,color,...('size' in selectedOperation?{size,opacity:opacity/100}:{}),...(selectedOperation.type==='text'?{fontFamily:textFont,bold:textBold}:{}),...('filled' in selectedOperation?{filled}: {})};if(JSON.stringify(op)===JSON.stringify(selectedOperation))return;/* as it was: nothing to undo */commit({...doc,operations:doc.operations.map((item,i)=>i===selection?op:item)});
+  }
+  app.current = {
+    'file.new': (params, by) => {
+      if (by === 'person' && !Object.keys(params).length) { actionNew(); return; } // the window where the person chooses
+      return void openTab({ ...newDocument(params.width as number | undefined, params.height as number | undefined, params.name as string | undefined), background: (params.background as string | undefined) ?? '#ffffff' });
+    },
+    'file.open': params => { if (typeof params.path !== 'string') { chooseFile(); return; } return readFrom(params.path).then(file => openFile(file)); },
+    'file.save': () => save(false),
+    'file.saveAs': () => { if (docsHost) openSaveAs(); else return save(true); },
+    'file.close': params => closeTab(live.current.tabId, { detail: 1 }, params.discard === true),
+    'edit.undo': () => { undo(); },
+    'edit.redo': () => { redo(); },
+    'document.select': ({ index }) => {
+      const tab = live.current.tabs[index as number];
+      if (!tab) throw new Error(`There is no tab ${index}; there are ${live.current.tabs.length}, from 0 on the left.`);
+      selectTab(tab.id);
+    },
+    'document.inspect': async () => ({
+      ...(await apply('document.inspect', {}, live.current.doc, context())).value as object,
+      documents: allTabs().map((tab, index) => ({ index, name: tab.doc.name, path: tab.opened?.path || null, unsaved: isUnsaved(tab), shown: tab.id === live.current.tabId })),
+    }),
+    'view.zoomIn': () => setZoom(value => zoomWithin(value + 25)),
+    'view.zoomOut': () => setZoom(value => zoomWithin(value - 25)),
+    'view.zoom': ({ percent }) => setZoom(percent as number),
+    'view.fit': () => fit(),
+    'view.actualSize': () => setZoom(100),
+    'view.grid': ({ show }) => setGrid(now => typeof show === 'boolean' ? show : !now),
+    'view.inspector': ({ show }) => setInspectorOpen(now => typeof show === 'boolean' ? show : !now),
+    'view.focus': ({ on }) => setFocus(now => typeof on === 'boolean' ? on : !now),
+    'view.ribbon': ({ tab }) => { setTab(tab as string); setFileOpen(false); },
+    'app.theme': ({ theme }) => setTheme(theme as Theme),
+    'app.language': ({ language }) => setLanguage(language as 'en' | 'nl'),
+    'tool.select': ({ tool }) => { setTool(tool as Tool); if (tool === 'text' && live.current.size < 24) setSize(32); },
+    'tool.style': ({ color, size, opacity, filled, font, bold }) => {
+      if (color !== undefined) setColor(color as string);
+      if (size !== undefined) setSize(size as number);
+      if (opacity !== undefined) setOpacity(Math.round(opacity as number * 100));
+      if (filled !== undefined) setFilled(filled as boolean);
+      if (font !== undefined) setTextFont(font as typeof textFont);
+      if (bold !== undefined) setTextBold(bold as boolean);
+    },
+    'tool.smaller': () => setSize(s => Math.max(1, s - 1)),
+    'tool.larger': () => setSize(s => Math.min(200, s + 1)),
+    'selection.all': () => {
+      window.getSelection()?.removeAllRanges();
+      gesture.current = null; objectDrag.current = null; setTransient(null);
+      clearPreview();
+      setTool('select'); setSelection('all');
+    },
+    'selection.delete': () => removeSelected(),
+    'selection.applyStyle': () => applyStyle(),
+  };
   const status: Label = docsHost ? (docsFile ? (docsFile.readOnly ? 'docsReadOnly' : docsDirty ? 'docsUnsaved' : 'docsUpToDate') : 'docsNoFile') : isPlatformBuild ? 'ready' : draftStatus;
   const shownTabs = tabs.map(tab => tab.id === tabId ? { ...tab, doc, savedDoc, docsFile, opened } : tab);
   const selectedOperation=typeof selection==='number'?(transient??doc).operations[selection]:undefined;
   const selectedBounds=tool==='select'?(selection==='all'?allBounds(transient??doc):selectedOperation?boundsFor(selectedOperation):null):null;
   const selectionHandles=selectedBounds&&doc.operations.length?handlesOf(selection==='all'?null:selectedOperation??null,selectedBounds,100/zoom):[];
   return <div className={`studio ${focus?'focus-mode':''}`} aria-busy={busy}>
-    <TitleBar name={doc.name} save={() => void save()} undo={undo} redo={redo} settings={() => setModal('settings')} canUndo={past.length > 0 || filling > 0} canRedo={future.length > 0} words={{ save: t('docsSave'), undo: t('undo'), redo: t('redo'), settings: t('settings') }}/>
+    <TitleBar name={doc.name} save={() => void command('file.save')} undo={() => void command('edit.undo')} redo={() => void command('edit.redo')} settings={() => setModal('settings')} canUndo={past.length > 0 || filling > 0} canRedo={future.length > 0} words={{ save: t('docsSave'), undo: t('undo'), redo: t('redo'), settings: t('settings') }}/>
     <input ref={input} type="file" accept={imageFileAccept} hidden onChange={e => void pickFile(e.target.files?.[0])}/>
     <input ref={projectInput} type="file" accept=".ifcx,.ifcxb" hidden onChange={e => void pickFile(e.target.files?.[0])}/>
     <nav className="ribbon-tabs" aria-label="Ribbon">
       <RibbonTab label={t('file')} isFileTab expanded={fileOpen} onClick={() => setFileOpen(!fileOpen)}/>
-      {(['home', 'image', 'view', 'automation'] as const).filter(id => id !== 'automation' || !isPlatformBuild).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => { setTab(id); setFileOpen(false); }}/>) }
+      {(['home', 'image', 'view', 'automation'] as const).filter(id => id !== 'automation' || !isPlatformBuild).map(id => <RibbonTab key={id} label={t(id)} isActive={tab === id} onClick={() => void command('view.ribbon', { tab: id })}/>) }
       <span className="ribbon-hint">{t('about')}</span>
     </nav>
     <section className={`paint-ribbon ${tab==='home'?'home-ribbon':''}`} aria-label={t(tab as 'home' | 'image' | 'view' | 'automation')}>
       {tab === 'home' && <>
         <RibbonGroup label={t('project')}>
-          <Action icon={FolderOpen} label={t('open')} onClick={chooseFile}/>
+          <Action icon={FolderOpen} label={t('open')} onClick={() => void command('file.open')}/>
           <RibbonMenu icon={Download} label={language==='nl'?'Exporteren':'Export'}>
             <button onClick={()=>void exportPng()}>PNG</button><button onClick={()=>void exportAs('jpeg')}>JPEG</button><button onClick={()=>void exportAs('webp')}>WebP</button><button onClick={()=>void exportAs('svg')}>SVG</button><hr/><button onClick={()=>void exportAs('ifcx')}>IFCX</button><button onClick={()=>void exportAs('ifcxb')}>IFCXB</button>
-            <hr/><button onClick={()=>void save()}><Save size={15}/>{t('save')}</button><button onClick={actionNew}><FilePlus2 size={15}/>{t('new')}</button>
+            <hr/><button onClick={()=>void command('file.save')}><Save size={15}/>{t('save')}</button><button onClick={() => void command('file.new')}><FilePlus2 size={15}/>{t('new')}</button>
           </RibbonMenu>
         </RibbonGroup>
-        <RibbonGroup label={t('tools')}><div className="tool-options"><div className="ribbon-tools">{tools.filter(item=>item.id!=='crop').map(({id,icon:Icon,key})=><button key={id} className={tool===id?'selected':''} onClick={()=>{setTool(id);if(id==='text'&&size<24)setSize(32);}} title={`${t(id)} (${key})`} aria-label={t(id)} aria-pressed={tool===id}><Icon size={19}/></button>)}</div>
-          <label className="vector-toggle" title={t('vectorHint')}><input type="checkbox" checked={doc.retainVectors} onChange={e=>void setVectorMode(e.target.checked)}/>{t('retainVectors')}</label>
+        <RibbonGroup label={t('tools')}><div className="tool-options"><div className="ribbon-tools">{tools.filter(item=>item.id!=='crop').map(({id,icon:Icon,key})=><button key={id} className={tool===id?'selected':''} onClick={()=>void command('tool.select',{tool:id})} title={`${t(id)} (${key})`} aria-label={t(id)} aria-pressed={tool===id}><Icon size={19}/></button>)}</div>
+          <label className="vector-toggle" title={t('vectorHint')}><input type="checkbox" checked={doc.retainVectors} onChange={e=>void command('canvas.keepObjects',{keep:e.target.checked})}/>{t('retainVectors')}</label>
         </div></RibbonGroup>
         <RibbonGroup label={t('properties')}><div className="brush-settings">
-          <SizeField label={t('size')} smaller={t('smaller')} larger={t('larger')} value={size} disabled={['fill','picker','crop'].includes(tool)} onChange={setSize}/>
-          <label htmlFor="opacity">{t('opacity')}<input id="opacity" type="range" min="1" max="100" value={opacity} disabled={['fill','picker','crop'].includes(tool)} onChange={e=>setOpacity(+e.target.value)}/><span>{opacity}%</span></label>
-          {(tool==='rectangle'||tool==='ellipse')&&<label className="shape-filled"><input type="checkbox" checked={filled} onChange={e=>setFilled(e.target.checked)}/>{t('filled')}</label>}
-          {tool==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>setTextFont(e.target.value as typeof textFont)}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>setTextBold(e.target.checked)}/>{language==='nl'?'Vet':'Bold'}</label></div>}
-          {tool==='select'&&typeof selection==='number'&&<RibbonMenu icon={MousePointer2} label="Object">          {selectedOperation?.type==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>setTextFont(e.target.value as typeof textFont)}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>setTextBold(e.target.checked)}/>{language==='nl'?'Vet':'Bold'}</label></div>}{selectedOperation&&'filled' in selectedOperation&&<label><input type="checkbox" checked={filled} onChange={e=>setFilled(e.target.checked)}/>{t('filled')}</label>}          {tool==='select'&&selection!==null&&selectedOperation&&<div className="object-actions"><button className="ribbon-small-button" disabled={!('color' in selectedOperation)} onClick={()=>{if(!('color' in selectedOperation))return;if(selectedOperation.type==='fill'){void recolorSelected();return;}const op={...selectedOperation,color,...('size' in selectedOperation?{size,opacity:opacity/100}:{}),...(selectedOperation.type==='text'?{fontFamily:textFont,bold:textBold}:{}),...('filled' in selectedOperation?{filled}: {})};if(JSON.stringify(op)===JSON.stringify(selectedOperation))return;/* as it was: nothing to undo */commit({...doc,operations:doc.operations.map((item,i)=>i===selection?op:item)});}}>{t('objectApply')}</button><button className="ribbon-small-button" onClick={() => void removeSelected()}><Trash2 size={13}/>{t('deleteObject')}</button></div>}</RibbonMenu>}
+          <SizeField label={t('size')} smaller={t('smaller')} larger={t('larger')} value={size} disabled={['fill','picker','crop'].includes(tool)} onChange={value=>void command('tool.style',{size:value})}/>
+          <label htmlFor="opacity">{t('opacity')}<input id="opacity" type="range" min="1" max="100" value={opacity} disabled={['fill','picker','crop'].includes(tool)} onChange={e=>void command('tool.style',{opacity:+e.target.value/100})}/><span>{opacity}%</span></label>
+          {(tool==='rectangle'||tool==='ellipse')&&<label className="shape-filled"><input type="checkbox" checked={filled} onChange={e=>void command('tool.style',{filled:e.target.checked})}/>{t('filled')}</label>}
+          {tool==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>void command('tool.style',{font:e.target.value})}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>void command('tool.style',{bold:e.target.checked})}/>{language==='nl'?'Vet':'Bold'}</label></div>}
+          {tool==='select'&&typeof selection==='number'&&<RibbonMenu icon={MousePointer2} label="Object">          {selectedOperation?.type==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>void command('tool.style',{font:e.target.value})}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>void command('tool.style',{bold:e.target.checked})}/>{language==='nl'?'Vet':'Bold'}</label></div>}{selectedOperation&&'filled' in selectedOperation&&<label><input type="checkbox" checked={filled} onChange={e=>void command('tool.style',{filled:e.target.checked})}/>{t('filled')}</label>}          {tool==='select'&&selection!==null&&selectedOperation&&<div className="object-actions"><button className="ribbon-small-button" disabled={!('color' in selectedOperation)} onClick={()=>void command('selection.applyStyle')}>{t('objectApply')}</button><button className="ribbon-small-button" onClick={() => void command('selection.delete')}><Trash2 size={13}/>{t('deleteObject')}</button></div>}</RibbonMenu>}
         </div></RibbonGroup>
-        <RibbonGroup label={t('colors')}><div className="color-control"><label className="current-color" style={{ background: color }} title={t('color')}><input type="color" aria-label={t('color')} value={color} onChange={e => setColor(e.target.value)}/></label><div className="palettes"><div className="palette">{OPENAEC_PALETTE.map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => setColor(c)}/>)}</div>
-          {houseStyle.colors.length > 0 && <div className="brand-palette" role="group" aria-label={`${t('huisstijlColors')}: ${houseStyle.name}`}>{houseStyle.colors.slice(0, 10).map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => setColor(c)}/>)}</div>}</div></div></RibbonGroup>
+        <RibbonGroup label={t('colors')}><div className="color-control"><label className="current-color" style={{ background: color }} title={t('color')}><input type="color" aria-label={t('color')} value={color} onChange={e => void command('tool.style', { color: e.target.value })}/></label><div className="palettes"><div className="palette">{OPENAEC_PALETTE.map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => void command('tool.style', { color: c })}/>)}</div>
+          {houseStyle.colors.length > 0 && <div className="brand-palette" role="group" aria-label={`${t('huisstijlColors')}: ${houseStyle.name}`}>{houseStyle.colors.slice(0, 10).map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => void command('tool.style', { color: c })}/>)}</div>}</div></div></RibbonGroup>
         <RibbonGroup label={t('image')}><div className="image-commands">
-          <button onClick={()=>{setTool('crop');notify(t('cropHint'));}}><Crop size={16}/>{t('crop')}</button>
+          <button onClick={()=>{void command('tool.select',{tool:'crop'});notify(t('cropHint'));}}><Crop size={16}/>{t('crop')}</button>
           <button onClick={()=>{setNewWidth(doc.width);setNewHeight(doc.height);setModal('resize');}}><Scaling size={16}/>{t('resize')}</button>
           <RibbonMenu icon={RotateCw} label={language==='nl'?'Draaien / spiegelen':'Rotate / flip'}>
-            <button onClick={()=>void transform('rotateLeft')}><RotateCcw size={16}/>{t('left90')}</button><button onClick={()=>void transform('rotate')}><RotateCw size={16}/>{t('right90')}</button><hr/>
-            <button onClick={()=>void transform('flip')}><FlipHorizontal2 size={16}/>{t('flip')}</button><button onClick={()=>void transform('flipVertical')}><FlipVertical2 size={16}/>{t('flipVertical')}</button>
+            <button onClick={()=>imageCommand('image.rotate', { direction: 'left' })}><RotateCcw size={16}/>{t('left90')}</button><button onClick={()=>imageCommand('image.rotate', { direction: 'right' })}><RotateCw size={16}/>{t('right90')}</button><hr/>
+            <button onClick={()=>imageCommand('image.flip', { direction: 'horizontal' })}><FlipHorizontal2 size={16}/>{t('flip')}</button><button onClick={()=>imageCommand('image.flip', { direction: 'vertical' })}><FlipVertical2 size={16}/>{t('flipVertical')}</button>
           </RibbonMenu>
         </div><div className="image-commands">
           <button onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}><SlidersHorizontal size={16}/>{t('adjustments')}</button>
-          <RibbonMenu icon={Contrast} label={language==='nl'?'Filters':'Filters'}><button onClick={()=>void filterImage('grayscale')}>{t('grayscale')}</button><button onClick={()=>void filterImage('invert')}>{t('invert')}</button><button onClick={()=>void filterImage('sepia')}>{t('sepia')}</button></RibbonMenu>
-          <RibbonMenu icon={ImageIcon} label={t('canvas')}><label>{t('background')}<select aria-label={t('background')} value={doc.background} onChange={e=>commit({...doc,background:e.target.value})}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option>{!['#ffffff','transparent'].includes(doc.background)&&<option value={doc.background}>{doc.background}</option>}</select></label><button disabled={!doc.operations.length} onClick={()=>void clearCanvas()}><Trash2 size={15}/>{t('clear')}</button></RibbonMenu>
+          <RibbonMenu icon={Contrast} label={language==='nl'?'Filters':'Filters'}><button onClick={()=>imageCommand('image.filter', { kind: 'grayscale' })}>{t('grayscale')}</button><button onClick={()=>imageCommand('image.filter', { kind: 'invert' })}>{t('invert')}</button><button onClick={()=>imageCommand('image.filter', { kind: 'sepia' })}>{t('sepia')}</button></RibbonMenu>
+          <RibbonMenu icon={ImageIcon} label={t('canvas')}><label>{t('background')}<select aria-label={t('background')} value={doc.background} onChange={e=>void command('canvas.background',{color:e.target.value})}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option>{!['#ffffff','transparent'].includes(doc.background)&&<option value={doc.background}>{doc.background}</option>}</select></label><button disabled={!doc.operations.length} onClick={()=>void clearCanvas()}><Trash2 size={15}/>{t('clear')}</button></RibbonMenu>
         </div>{/* Only with a logo, and only in the desktop app: without a house style the ribbon stays as it was. */isDesktop() && !isPlatformBuild && houseStyle.logo && <div className="image-commands">
           <button title={`${t('insertLogo')}: ${houseStyle.name}`} onClick={()=>void insertLogo()}><ImagePlus size={16}/>{t('insertLogo')}</button>
         </div>}</RibbonGroup>
-        <RibbonGroup label={t('view')}><div className="view-commands"><button onClick={fit}><Scan size={16}/>{t('fit')}</button>
-          <RibbonMenu icon={Grid2X2} label={t('view')}><button onClick={()=>setGrid(!grid)} aria-pressed={grid}><Grid2X2 size={16}/>{t('grid')}{grid&&<Check size={14}/>}</button><button onClick={()=>setZoom(100)}>{t('actual')}</button><button onClick={()=>safeZoom(zoom-25)}><ZoomOut size={16}/>−</button><button onClick={()=>safeZoom(zoom+25)}><ZoomIn size={16}/>+</button><hr/><button onClick={()=>setInspectorOpen(!inspectorOpen)}><PanelRight size={16}/>{t('properties')}</button><button onClick={()=>setFocus(!focus)}><Maximize2 size={16}/>{t('fullscreen')}</button><button onClick={()=>setModal('settings')}>{t('settings')}</button></RibbonMenu>
-          <button onClick={()=>setFocus(!focus)}><Maximize2 size={16}/>{t('fullscreen')}</button>
+        <RibbonGroup label={t('view')}><div className="view-commands"><button onClick={() => void command('view.fit')}><Scan size={16}/>{t('fit')}</button>
+          <RibbonMenu icon={Grid2X2} label={t('view')}><button onClick={()=>void command('view.grid')} aria-pressed={grid}><Grid2X2 size={16}/>{t('grid')}{grid&&<Check size={14}/>}</button><button onClick={()=>void command('view.actualSize')}>{t('actual')}</button><button onClick={()=>void command('view.zoomOut')}><ZoomOut size={16}/>−</button><button onClick={()=>void command('view.zoomIn')}><ZoomIn size={16}/>+</button><hr/><button onClick={()=>void command('view.inspector')}><PanelRight size={16}/>{t('properties')}</button><button onClick={()=>void command('view.focus')}><Maximize2 size={16}/>{t('fullscreen')}</button><button onClick={()=>setModal('settings')}>{t('settings')}</button></RibbonMenu>
+          <button onClick={()=>void command('view.focus')}><Maximize2 size={16}/>{t('fullscreen')}</button>
         </div></RibbonGroup>
       </>}
       {tab === 'image' && <>
-        <RibbonGroup label={t('groupSize')}><Action icon={Crop} label={t('crop')} onClick={() => { setTool('crop'); notify(t('cropHint')); }} active={tool === 'crop'}/><Action icon={Scaling} label={t('resize')} onClick={() => { setNewWidth(doc.width); setNewHeight(doc.height); setModal('resize'); }}/></RibbonGroup>
-        <RibbonGroup label={t('groupPosition')}><div className="rotate-control" role="group" aria-label={t('rotate')}><button onClick={() => void transform('rotateLeft')} title={t('left90')} aria-label={t('left90')}><RotateCcw/></button><button onClick={() => void transform('rotate')} title={t('right90')} aria-label={t('right90')}><RotateCw/></button><span>{t('rotate')}</span></div><Action icon={FlipHorizontal2} label={t('flip')} onClick={() => void transform('flip')}/><Action icon={FlipVertical2} label={t('flipVertical')} onClick={() => void transform('flipVertical')}/></RibbonGroup>
-        <RibbonGroup label={t('color')}><Action icon={Contrast} label={t('grayscale')} onClick={()=>void filterImage('grayscale')}/><Action icon={Blend} label={t('invert')} onClick={()=>void filterImage('invert')}/><Action icon={SlidersHorizontal} label={t('adjustments')} onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}/></RibbonGroup>
+        <RibbonGroup label={t('groupSize')}><Action icon={Crop} label={t('crop')} onClick={() => { void command('tool.select', { tool: 'crop' }); notify(t('cropHint')); }} active={tool === 'crop'}/><Action icon={Scaling} label={t('resize')} onClick={() => { setNewWidth(doc.width); setNewHeight(doc.height); setModal('resize'); }}/></RibbonGroup>
+        <RibbonGroup label={t('groupPosition')}><div className="rotate-control" role="group" aria-label={t('rotate')}><button onClick={() => imageCommand('image.rotate', { direction: 'left' })} title={t('left90')} aria-label={t('left90')}><RotateCcw/></button><button onClick={() => imageCommand('image.rotate', { direction: 'right' })} title={t('right90')} aria-label={t('right90')}><RotateCw/></button><span>{t('rotate')}</span></div><Action icon={FlipHorizontal2} label={t('flip')} onClick={() => imageCommand('image.flip', { direction: 'horizontal' })}/><Action icon={FlipVertical2} label={t('flipVertical')} onClick={() => imageCommand('image.flip', { direction: 'vertical' })}/></RibbonGroup>
+        <RibbonGroup label={t('color')}><Action icon={Contrast} label={t('grayscale')} onClick={()=>imageCommand('image.filter', { kind: 'grayscale' })}/><Action icon={Blend} label={t('invert')} onClick={()=>imageCommand('image.filter', { kind: 'invert' })}/><Action icon={SlidersHorizontal} label={t('adjustments')} onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}/></RibbonGroup>
       </>}
-      {tab === 'view' && <><RibbonGroup label={t('zoom')}><Action icon={ZoomOut} label="−" onClick={() => safeZoom(zoom - 25)}/><Action icon={ZoomIn} label="+" onClick={() => safeZoom(zoom + 25)}/><Action icon={Scan} label={t('fit')} onClick={fit}/><Action icon={ImageIcon} label={t('actual')} onClick={() => setZoom(100)}/></RibbonGroup><RibbonGroup label={t('canvas')}><Action icon={Grid2X2} label={t('grid')} onClick={() => setGrid(!grid)} active={grid}/></RibbonGroup></>}
+      {tab === 'view' && <><RibbonGroup label={t('zoom')}><Action icon={ZoomOut} label="−" onClick={() => void command('view.zoomOut')}/><Action icon={ZoomIn} label="+" onClick={() => void command('view.zoomIn')}/><Action icon={Scan} label={t('fit')} onClick={() => void command('view.fit')}/><Action icon={ImageIcon} label={t('actual')} onClick={() => void command('view.actualSize')}/></RibbonGroup><RibbonGroup label={t('canvas')}><Action icon={Grid2X2} label={t('grid')} onClick={() => void command('view.grid')} active={grid}/></RibbonGroup></>}
       {tab === 'automation' && !isPlatformBuild && <><RibbonGroup label="API · MCP"><Action icon={Plug} label={t('connect')} onClick={() => setModal('api')}/><Action icon={Upload} label={t('push')} onClick={() => token ? void apiAction('push') : setModal('api')} disabled={apiBusy}/><Action icon={ArrowDownToLine} label={t('pull')} onClick={() => setModal('api')}/></RibbonGroup><p className="automation-hint">REST API · 127.0.0.1:47831<br/>MCP · stdio · <code>pnpm mcp</code></p></>}
     </section>
-    <Drawer label={t('file')} open={fileOpen} close={() => setFileOpen(false)}><header><img src={publicAsset('app-icon.svg')} alt="Open Paint Studio"/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions" onClick={event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); }}><Action icon={FilePlus2} label={t('new')} onClick={actionNew}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={chooseFile}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void save(); setFileOpen(false); }}/>{(docsHost || isDesktop()) && <Action icon={Save} label={t('saveAs')} onClick={() => { if (docsHost) openSaveAs(); else { setFileOpen(false); void save(true); } }}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportAs('svg')}/><Action icon={Download} label="IFCX" onClick={()=>void exportAs('ifcx')}/><Action icon={Download} label="IFCXB" onClick={()=>void exportAs('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportAs('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportAs('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></Drawer>
-    <div className="document-bar"><div className="document-tabs" onWheel={event => { event.currentTarget.scrollLeft += event.deltaY; }} role="group" aria-label={t('openTabs')}>{shownTabs.map(tab => {
+    <Drawer label={t('file')} open={fileOpen} close={() => setFileOpen(false)}><header><img src={publicAsset('app-icon.svg')} alt="Open Paint Studio"/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions" onClick={event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); }}><Action icon={FilePlus2} label={t('new')} onClick={() => void command('file.new')}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={() => void command('file.open')}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void command('file.save'); setFileOpen(false); }}/>{(docsHost || isDesktop()) && <Action icon={Save} label={t('saveAs')} onClick={() => { setFileOpen(false); void command('file.saveAs'); }}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportAs('svg')}/><Action icon={Download} label="IFCX" onClick={()=>void exportAs('ifcx')}/><Action icon={Download} label="IFCXB" onClick={()=>void exportAs('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportAs('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportAs('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></Drawer>
+    <div className="document-bar"><div className="document-tabs" onWheel={event => { event.currentTarget.scrollLeft += event.deltaY; }} role="group" aria-label={t('openTabs')}>{shownTabs.map((tab, index) => {
       const front = tab.id === tabId, name = docsHost ? tab.docsFile?.file.name ?? tab.doc.name : titleOf(tab);
-      return <div key={tab.id} ref={front ? frontTab : undefined} className={`document-tab ${front ? 'active' : ''}`} onMouseDown={event => { if (event.button === 1) event.preventDefault(); /* else the browser starts scrolling and there is no click */ }} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); void closeTab(tab.id, event); } }}>
-        <button className="tab-select" aria-current={front ? 'true' : undefined} title={name} onClick={() => selectTab(tab.id)}><ImageIcon size={14}/><span>{name}</span>{isUnsaved(tab) && <span className="tab-dot" role="img" aria-label={t('docsUnsaved')} title={t('docsUnsaved')}/>}</button>
-        <button className="tab-close" title={t('closeTab')} aria-label={`${t('closeTab')}: ${name}`} onClick={event => void closeTab(tab.id, event)}><X size={13}/></button>
+      return <div key={tab.id} ref={front ? frontTab : undefined} className={`document-tab ${front ? 'active' : ''}`} onMouseDown={event => { if (event.button === 1) event.preventDefault(); /* else the browser starts scrolling and there is no click */ }} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); closeTabButton(tab.id, event); } }}>
+        <button className="tab-select" aria-current={front ? 'true' : undefined} title={name} onClick={() => void command('document.select', { index })}><ImageIcon size={14}/><span>{name}</span>{isUnsaved(tab) && <span className="tab-dot" role="img" aria-label={t('docsUnsaved')} title={t('docsUnsaved')}/>}</button>
+        <button className="tab-close" title={t('closeTab')} aria-label={`${t('closeTab')}: ${name}`} onClick={event => closeTabButton(tab.id, event)}><X size={13}/></button>
       </div>;
-    })}</div><button onClick={actionNew} title={t('new')} aria-label={t('new')}>+</button><span className="workspace-label">{docsHost ? t('docs') : t('local')}</span></div>
+    })}</div><button onClick={() => void command('file.new')} title={t('new')} aria-label={t('new')}>+</button><span className="workspace-label">{docsHost ? t('docs') : t('local')}</span></div>
     <div className="work-area">
 
       <main ref={workspace} className="canvas-workspace">
-        <div className="workspace-topline"><span>{t('canvas')} <ChevronRight size={12}/> {doc.name}</span><div className="canvas-view-controls"><span>{doc.width} × {doc.height} px</span><button onClick={()=>setFocus(!focus)} aria-label={t('fullscreen')} title={t('fullscreen')}><Maximize2 size={15}/><span>{t('fullscreen')}</span></button></div></div>
+        <div className="workspace-topline"><span>{t('canvas')} <ChevronRight size={12}/> {doc.name}</span><div className="canvas-view-controls"><span>{doc.width} × {doc.height} px</span><button onClick={()=>void command('view.focus')} aria-label={t('fullscreen')} title={t('fullscreen')}><Maximize2 size={15}/><span>{t('fullscreen')}</span></button></div></div>
         <div className="canvas-scroll"><div className="canvas-margin"><div className="artboard" style={{ width: doc.width * zoom / 100, height: doc.height * zoom / 100 } as CSSProperties}>
           <canvas ref={canvas} className="drawing" aria-label={t('canvas')} width={pixelWidth} height={pixelHeight}/>
           {grid && <div className="grid-overlay" style={{ backgroundSize: `${20 * zoom / 100}px ${20 * zoom / 100}px` }}/>}
@@ -1158,15 +1263,15 @@ export default function App() {
         <footer className="inspector-footer"><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><span>Own your tools.<small>OpenAEC Foundation</small></span></footer>
       </aside>}
     </div>
-    <footer className="statusbar"><span className="status-dot"/><span title={t(status)}>{t(status)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={fit} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => safeZoom(zoom - 10)} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => setZoom(+e.target.value)}/><button onClick={() => safeZoom(zoom + 10)} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => setZoom(100)}>{zoom}%</button><span className="status-divider"/><button className="huisstijl-status" aria-label={t('huisstijl')} title={`${t('huisstijl')}: ${houseStyle.name}`} onClick={() => setModal('huisstijl')}><span>{t('huisstijl')}: {houseStyle.name}</span></button></footer>
+    <footer className="statusbar"><span className="status-dot"/><span title={t(status)}>{t(status)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={() => void command('view.fit')} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom - 10) })} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => void command('view.zoom', { percent: +e.target.value })}/><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom + 10) })} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => void command('view.actualSize')}>{zoom}%</button><span className="status-divider"/><button className="huisstijl-status" aria-label={t('huisstijl')} title={`${t('huisstijl')}: ${houseStyle.name}`} onClick={() => setModal('huisstijl')}><span>{t('huisstijl')}: {houseStyle.name}</span></button></footer>
     {(busy||filling>0)&&<div className="processing-indicator" role="status"><span/>{t('processing')}</div>}
     {toast && <div role="status" className="toast">{toast}{toastAction && <button className="toast-action" onClick={() => { setToast(''); toastAction.run(); }}>{toastAction.label}</button>}<button onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
     <Dialog title={t('confirm')} open={question !== null} close={() => answer(false)} describedBy="question-text">{question && <><p id="question-text">{question.message}</p><div className="question-actions"><button data-first className="ribbon-small-button" onClick={() => answer(false)}>{t('cancel')}</button><button className="primary" onClick={() => answer(true)}>{t(question.action)}</button></div></>}</Dialog>
     <Dialog title={t('new')} open={modal === 'new'} close={() => setModal('')}><form {...newForm.form}><label>{t('name')}<input required maxLength={120} value={newName} onChange={e => setNewName(e.target.value)}/></label><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><div className="presets">{[[1200, 800], [1920, 1080], [1024, 1024], [800, 600]].map(([w, h]) => <button type="button" key={w} onClick={() => { setNewWidth(w); setNewHeight(h); }}>{w} × {h}</button>)}</div><label>{t('background')}<select value={newBackground} onChange={e => setNewBackground(e.target.value)}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option></select></label><button className="primary" {...newForm.submit}>{t('create')}</button></form></Dialog>
     <Dialog title={t('resize')} open={modal === 'resize'} close={() => setModal('')}><form {...resizeForm.form}><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><button className="primary" {...resizeForm.submit}>{t('apply')}</button></form></Dialog>
-    <Dialog title={t('adjustments')} open={modal==='adjust'} close={()=>setModal('')}>{(['brightness','contrast','saturation'] as const).map(key=><label key={key}>{t(key==='contrast'?'contrastValue':key)} <span>{corrections[key]}</span><input type="range" min={key==='saturation'?0:-100} max={key==='saturation'?200:100} value={corrections[key]} onChange={e=>setCorrections(value=>({...value,[key]:+e.target.value}))}/></label>)}<button className="primary" onClick={()=>void filterImage('adjust')}>{t('apply')}</button></Dialog>
+    <Dialog title={t('adjustments')} open={modal==='adjust'} close={()=>setModal('')}>{(['brightness','contrast','saturation'] as const).map(key=><label key={key}>{t(key==='contrast'?'contrastValue':key)} <span>{corrections[key]}</span><input type="range" min={key==='saturation'?0:-100} max={key==='saturation'?200:100} value={corrections[key]} onChange={e=>setCorrections(value=>({...value,[key]:+e.target.value}))}/></label>)}<button className="primary" onClick={()=>imageCommand('image.filter', { kind: 'adjust', ...corrections })}>{t('apply')}</button></Dialog>
     <Dialog title={t('formats')} open={modal==='formats'} close={()=>setModal('')}><p>PNG · JPEG · GIF · WebP · BMP · TIFF · HEIC / HEIF · AVIF · PSD · SVG · ICO · TGA · JPEG XL · JPEG 2000 · EXR · RAW</p><p>{language==='nl'?'Bij animaties en bestanden met meerdere pagina’s wordt het eerste beeld geopend. Grote afbeeldingen worden passend gemaakt.':'Animations and multipage files open as a single first frame. Large images are scaled to fit.'}</p><div className="format-list">{formats.map(item=><span key={item.format} title={item.description}>{item.format}</span>)}</div></Dialog>
-    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => setTheme(e.target.value as Theme)}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => setLanguage(e.target.value as 'en' | 'nl')}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><dl className="shortcut-list">{helpTexts[language].shortcuts.map(([keys, what]) => <div key={keys}><dt>{keys}</dt><dd>{what}</dd></div>)}</dl><h3>{t('goodToKnow')}</h3><ul className="help-notes">{[...(isPlatformBuild ? [] : [helpTexts[language].drafts]), ...helpTexts[language].notes, ...(isDesktop() && !isPlatformBuild ? [helpTexts[language].houseStyle] : [])].map(note => <li key={note}>{note}</li>)}</ul><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('schemaVersion')} {schemaVersion}</p><p>{t('about')}</p>{isPlatformBuild ? <span>OpenAEC-Blueprint · CC BY-SA 4.0</span> : <a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a>}</div></Dialog>
+    <Dialog title={t('settings')} open={modal === 'settings'} close={() => setModal('')}><label>{t('theme')}<select aria-label={t('theme')} value={theme} onChange={e => void command('app.theme', { theme: e.target.value })}>{themes.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}</select></label><label>{t('language')}<select aria-label={t('language')} value={language} onChange={e => void command('app.language', { language: e.target.value })}><option value="nl">Nederlands</option><option value="en">English</option></select></label><h3>{t('shortcuts')}</h3><dl className="shortcut-list">{helpTexts[language].shortcuts.map(([keys, what]) => <div key={keys}><dt>{keys}</dt><dd>{what}</dd></div>)}</dl><h3>{t('goodToKnow')}</h3><ul className="help-notes">{[...(isPlatformBuild ? [] : [helpTexts[language].drafts]), ...helpTexts[language].notes, ...(isDesktop() && !isPlatformBuild ? [helpTexts[language].houseStyle] : [])].map(note => <li key={note}>{note}</li>)}</ul><div className="about-note"><strong>OpenAEC Paint Studio · {releaseVersion}</strong><p>{t('schemaVersion')} {schemaVersion}</p><p>{t('about')}</p>{isPlatformBuild ? <span>OpenAEC-Blueprint · CC BY-SA 4.0</span> : <a href="https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint" target="_blank" rel="noreferrer">OpenAEC-Blueprint · CC BY-SA 4.0</a>}</div></Dialog>
     <Dialog title={t('docsOpen')} open={modal === 'docsOpen'} close={() => setModal('')}>{docsList === null ? <p>{t('docsLoading')}</p> : docsList.length === 0 ? <p>{t('docsEmpty')}</p> : <div className="docs-list">{docsList.map(item => <button key={item.id} className="wide-button" onClick={() => { if (docsHost) void pickDocsFile(docsHost, item.id); }}><span>{item.name}</span><small>{item.modified}</small></button>)}</div>}</Dialog>
     <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.empty ? t('nothingYet') : `${chosen.width} × ${chosen.height} px`}</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
     <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>

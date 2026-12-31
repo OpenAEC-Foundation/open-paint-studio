@@ -25,6 +25,7 @@
     "verify": "node scripts/verify.mjs",
     "sync:blueprint": "node scripts/sync-blueprint.mjs",
     "check:blueprint": "node scripts/sync-blueprint.mjs --check",
+    "test:wiring": "tsx --test tests/commands-wiring.test.ts",
     "tools:manifest": "tsx scripts/write-mcp-tools.ts"
   },
   "dependencies": {
@@ -36,6 +37,7 @@
     "@tauri-apps/plugin-fs": "^2.4.0",
     "@tauri-apps/plugin-store": "^2.4.0",
     "cborg": "6.1.4",
+    "html2canvas": "^1.4.1",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

@@ -1,6 +1,6 @@
 {
   "source": "https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint",
-  "commit": "0fa2cd99f404d5648571058f59626dcbea0a12f5",
+  "commit": "3b0e1762e8eec90c4531da525edcacac1765e301",
   "app": "paint",
   "name": "Open Paint Studio",
   "screen": "web",

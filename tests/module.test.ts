@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
@@ -117,21 +116,20 @@ test('commands.json: every command has English keywords that are not in its name
   }
 });
 
-test('commands.json: files have a format, and what writes one takes overwrite', () => {
-  const accept = /imageFileAccept = \['image\/\*', \.\.\.'([^']+)'/.exec(readFileSync(new URL('../src/images.ts', import.meta.url), 'utf8'))![1].split(' ');
+test('commands.json: files have a format, except where the session asks, and what writes one takes overwrite', () => {
+  // The kit session itself asks which file to open or save to; with a format it would also ask on a save to the drawing's own file.
+  const sessionAsks = ['file.open', 'file.save', 'file.saveAs'];
   for (const command of commands) {
     for (const [name, field] of Object.entries(command.params.properties)) {
-      if (name === 'path') assert.match(String(field.format), /^(open|save):[a-z0-9]+(,[a-z0-9]+)*$/, `${command.id}.path has a format`);
+      if (name === 'path' && sessionAsks.includes(command.id)) assert.equal(field.format, undefined, `${command.id}.path has no format: the session asks`);
+      else if (name === 'path') assert.match(String(field.format), /^(open|save):[a-z0-9]+(,[a-z0-9]+)*$/, `${command.id}.path has a format`);
       else assert.equal(field.format, undefined, `${command.id}.${name}: only a path has a format`);
     }
     const format = command.params.properties.path?.format;
-    if (format?.startsWith('save:')) assert.deepEqual(command.params.properties.overwrite?.type, 'boolean', `${command.id} writes a file, so it takes overwrite`);
+    if (format?.startsWith('save:') || command.id === 'file.save' || command.id === 'file.saveAs') assert.deepEqual(command.params.properties.overwrite?.type, 'boolean', `${command.id} writes a file, so it takes overwrite`);
   }
   const format = (id: string) => commands.find(command => command.id === id)!.params.properties.path.format;
-  const opens = format('file.open')!.slice('open:'.length).split(',');
-  assert.deepEqual(accept.filter(extension => !opens.includes(extension)), [], 'file.open takes every image the app opens');
-  assert.deepEqual(opens.slice(0, 2), ['ifcx', 'ifcxb']);
-  assert.equal(format('file.save'), 'save:ifcx'); assert.equal(format('file.saveAs'), 'save:ifcx'); assert.equal(format('app.screenshot'), 'save:png');
+  assert.equal(format('app.screenshot'), 'save:png');
   assert.deepEqual(format('file.export'), 'save:png,jpg,jpeg,webp,svg,ifcx,ifcxb');
 });
 
@@ -401,6 +399,19 @@ test('without a window: a file the app saved keeps its ids and order; only the p
   assert.ok(before.data.some(node => node.path === places.image));
   assert.deepEqual(after, { ...before, data: before.data.filter(node => node.path !== places.image) });
   assert.deepEqual(readIfcxText(JSON.stringify(after)).drawing!.operations.map(op => [op.id, op.type]), readIfcxText(saved).drawing!.operations.map(op => [op.id, op.type]));
+});
+
+test('file.export without a writer uses openaecHost only when it can write files, not the SuperCloud host', async () => {
+  const global = globalThis as { openaecHost?: unknown }, written: string[] = [];
+  try {
+    create();
+    // The page around Paint in the SuperCloud workplace (src/supercloud/host.ts) sets the same global, without writeText.
+    global.openaecHost = { open: async () => ({}), save: async () => ({}), list: async () => [], versions: async () => [] };
+    await assert.rejects(runInFront('file.export', { path: 'a.svg' }), { message: 'file.export: files cannot be written here.' });
+    global.openaecHost = { writeText: (path: string, kind: string) => { written.push(kind); return `/out/${path}`; } };
+    assert.deepEqual(await runInFront('file.export', { path: 'a.svg' }), { path: '/out/a.svg', format: 'svg' });
+    assert.deepEqual(written, ['svg']);
+  } finally { delete global.openaecHost; }
 });
 
 test('provide: with a renderer the file has its picture, and what needs pixels works', async () => {

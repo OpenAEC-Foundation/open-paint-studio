@@ -359,8 +359,9 @@ export async function run(id: string, params: Params): Promise<unknown> {
 
 /** file.export without a window: the files of the session (openaecHost), as SVG or IFCX. The others need pixels. */
 async function writeWithHost({ path, format, overwrite, doc }: { path: string; format: ExportFormat; overwrite: boolean; doc: PaintDocument }): Promise<string> {
-  const files = (globalThis as { openaecHost?: { writeText(path: string, kind: string, text: string, overwrite?: boolean): string | Promise<string> } }).openaecHost;
-  if (!files) throw new Error('file.export: files cannot be written here.');
+  // In the SuperCloud workplace `openaecHost` is the host of the page around Paint (src/supercloud/host.ts): it has no writeText.
+  const files = (globalThis as { openaecHost?: { writeText?: (path: string, kind: string, text: string, overwrite?: boolean) => string | Promise<string> } }).openaecHost;
+  if (typeof files?.writeText !== 'function') throw new Error('file.export: files cannot be written here.');
   if (format === 'svg') return files.writeText(path, 'svg', documentSvg(await fixFills(doc, host.render ?? noRenderer('file.export of a drawing with an unfinished fill'))), overwrite);
   if (format === 'ifcx') return files.writeText(path, 'ifcx', await ifcxText(doc, places), overwrite);
   throw new Error(`file.export as ${format} needs the app: there is no renderer here. Export as svg or ifcx.`);
