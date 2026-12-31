@@ -1,7 +1,8 @@
-import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas';
 import { documentSchema, drawOperation, embeddedImage, type PaintDocument } from '../shared/document.js';
 
-export async function renderPng(document: PaintDocument): Promise<Buffer> {
+/** The document drawn on a canvas, like the editor draws it: the operations on their own layer, over the background. */
+export async function renderCanvas(document: PaintDocument): Promise<Canvas> {
   const doc = documentSchema.parse(document);
   const ink = createCanvas(doc.width, doc.height), ctx = ink.getContext('2d');
   for (const op of doc.operations) {
@@ -17,5 +18,9 @@ export async function renderPng(document: PaintDocument): Promise<Buffer> {
   }
   const out = createCanvas(doc.width, doc.height), output = out.getContext('2d');
   if (doc.background !== 'transparent') { output.fillStyle = doc.background; output.fillRect(0, 0, doc.width, doc.height); }
-  output.drawImage(ink, 0, 0); return out.toBuffer('image/png');
+  output.drawImage(ink, 0, 0); return out;
+}
+
+export async function renderPng(document: PaintDocument): Promise<Buffer> {
+  return (await renderCanvas(document)).toBuffer('image/png');
 }

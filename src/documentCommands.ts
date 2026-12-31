@@ -1,6 +1,6 @@
-import { floodRegion, newDocument, rgb, type Operation, type PaintDocument, type Point } from '../shared/document';
-import { transformedOperation, transformPoint, visibleBounds, type Bounds, type Matrix } from '../shared/geometry';
-import { adjustPixels, type Adjustments } from '../shared/adjustments';
+import { floodRegion, newDocument, rgb, type Operation, type PaintDocument, type Point } from '../shared/document.js';
+import { transformedOperation, transformPoint, visibleBounds, type Bounds, type Matrix } from '../shared/geometry.js';
+import { adjustPixels, type Adjustments } from '../shared/adjustments.js';
 
 // The image commands of the ribbon, shared by the editor and the assistant tools (siteAppTools.ts).
 // `render` is renderDocument in the browser; tests pass a renderer on @napi-rs/canvas.
