@@ -201,21 +201,39 @@ jobs:
       - name: Check the Windows signatures
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # The common name in the signing certificate. Set the repository variable WINDOWS_PUBLISHER when it changes.
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER || 'Impertio Studio B.V.' }}
         run: |
+          $publisher = $env:WINDOWS_PUBLISHER
+          if (-not $publisher) { throw 'WINDOWS_PUBLISHER is empty' }
+          Write-Output "Expected publisher: $publisher"
+          # Valid alone also passes a signature without a timestamp. Artifact Signing certificates last a few days,
+          # so without a timestamp the signature stops being valid shortly after the release.
+          # tests/release-workflow.test.ts runs this function against signed and unsigned files.
+          function Assert-Signature([string] $Path, [string] $Publisher) {
+            $name = Split-Path $Path -Leaf
+            $sig = Get-AuthenticodeSignature -LiteralPath $Path
+            $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+            $stamp = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+            Write-Output "${name}: $($sig.Status), signed by '$signer' ($($sig.SignerCertificate.Subject)), timestamp by '$stamp'"
+            if ($sig.Status -ne 'Valid') { throw "$name is not signed" }
+            if (-not $stamp) { throw "$name has no timestamp" }
+            if ($signer -cne $Publisher) { throw "$name is signed by '$signer', not by '$Publisher'" }
+          }
           $setup = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
-          $signature = Get-AuthenticodeSignature $setup.FullName
-          Write-Output "$($setup.Name): $($signature.Status) ($($signature.SignerCertificate.Subject))"
-          if ($signature.Status -ne 'Valid') { throw 'The installer is not signed' }
+          if (-not $setup) { throw 'No installer was built' }
+          Assert-Signature $setup.FullName $publisher
           # Install silently to check what users get, including the WebView2 loader next to the app.
           Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
           $location = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenAEC Paint Studio' -ErrorAction SilentlyContinue).InstallLocation
           $dir = if ($location) { $location.Trim('"') } else { Join-Path $env:LOCALAPPDATA 'OpenAEC Paint Studio' }
-          foreach ($file in 'openaec-paint-studio.exe', 'uninstall.exe', 'WebView2Loader.dll') {
+          # Our own files carry our publisher; the WebView2 loader is Microsoft's own signed file.
+          $files = [ordered]@{ 'openaec-paint-studio.exe' = $publisher; 'uninstall.exe' = $publisher; 'WebView2Loader.dll' = 'Microsoft Corporation' }
+          foreach ($file in $files.Keys) {
             $path = Join-Path $dir $file
             if (-not (Test-Path $path)) { throw "$file is missing from $dir" }
-            $sig = Get-AuthenticodeSignature $path
-            Write-Output "${file}: $($sig.Status) ($($sig.SignerCertificate.Subject))"
-            if ($sig.Status -ne 'Valid') { throw "$file is not signed" }
+            Assert-Signature $path $files[$file]
           }
           Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
       - name: Check the macOS signature and notarization

@@ -1,7 +1,7 @@
 name: Build Snap download
+# Builds the Snap of a published release for the Snap Store, which signs every Snap it distributes.
+# The Snap is not attached to the GitHub release: there it would have no .asc and no entry in the signed SHA256SUMS.
 on:
-  push:
-    branches: [codex/snap-download-channel-2026-11-06]
   workflow_dispatch:
     inputs:
       version:
@@ -9,7 +9,7 @@ on:
         required: true
         default: v2026.45.1
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: snap-download-${{ github.ref }}
   cancel-in-progress: false
@@ -32,17 +32,13 @@ jobs:
           name: open-paint-studio-snap
           path: ${{ steps.snap.outputs.snap }}
           if-no-files-found: error
-      - name: Attach Snap to the same release
-        env:
-          SNAP_FILE: ${{ steps.snap.outputs.snap }}
-        run: gh release upload "$RELEASE_TAG" "$SNAP_FILE" --clobber
       - name: Publish to the existing stable channel when credentials are configured
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
           SNAP_FILE: ${{ steps.snap.outputs.snap }}
         run: |
           if [ -z "$SNAPCRAFT_STORE_CREDENTIALS" ]; then
-            echo 'Snap is built and attached to the release. Store upload requires the publisher dashboard.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Snap is built as a workflow artifact. Store upload requires the publisher dashboard.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           sudo snap install snapcraft --classic
