@@ -7,6 +7,7 @@ import type { RenderedCanvas } from '../src/documentCommands.js';
 import { readFileSync } from 'node:fs';
 import { createSiteAppTools, siteAppToolDefinitions, MAX_CAPTURE_CHARS, type PaintHost } from '../src/siteAppTools.js';
 import { installSiteAppTools } from '../src/supercloud/appTools.js';
+import { apply } from '../src/module/module.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
@@ -193,4 +194,49 @@ test('exporteren hands the request to Docs, refuses without Docs and asks for a 
   await assert.rejects(app.run('paint_exporteren', { naam: 'x', formaat: 'gif' }), /^Error: ongeldige_argumenten: formaat/);
   assert.equal(requests.length, 2);
   assert.equal(siteAppToolDefinitions.find(def => def.name === 'paint_exporteren')?.bevestigen, true);
+});
+
+test('the tools run the commands of the module, and keep their own refusals', async () => {
+  const { app, state } = setup();
+  const drawn = await apply('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 30 }, filled: true }, { kind: 'line', from: { x: 0, y: 40 }, to: { x: 63, y: 40 } }] },
+    state.doc, { render, style: { color: '#36363e', size: 8, opacity: 1, filled: false, font: 'sans-serif', bold: false } });
+  // A field of another kind was always ignored, and still is.
+  await app.run('paint_tekenen', { vormen: [{ soort: 'rechthoek', van: { x: 4, y: 4 }, naar: { x: 30, y: 30 }, gevuld: true, tekst: 'x' }, { soort: 'lijn', van: { x: 0, y: 40 }, naar: { x: 63, y: 40 }, gevuld: true }] });
+  assert.deepEqual(state.doc, drawn.doc);
+  const turned = await apply('image.rotate', { direction: 'left' }, state.doc, { render });
+  await app.run('paint_draaien', { richting: 'links' });
+  assert.deepEqual(state.doc, turned.doc);
+  const sepia = await apply('image.filter', { kind: 'sepia' }, state.doc, { render });
+  await app.run('paint_filter', { soort: 'sepia', helderheid: 50 }); // ignored, as before
+  assert.deepEqual(state.doc, sepia.doc);
+  const steps = state.past.length;
+  await app.run('paint_laag_wijzigen', { index: 1 }); // nothing to change: still one step
+  assert.equal(state.past.length, steps + 1);
+  const before = state.doc;
+  for (const [args, error] of [
+    [{ index: 1, gevuld: true }, /^Error: niet_voor_deze_laag: gevuld kan niet bij een lijn$/],
+    [{ index: 0, tekst: 'a' }, /^Error: niet_voor_deze_laag: tekst kan niet bij een rechthoek$/],
+    [{ index: 1, dekking: 0.5, tekst: 'a' }, /^Error: niet_voor_deze_laag: tekst kan niet bij een lijn$/],
+    [{ index: 5, kleur: '#000000' }, /^Error: laag_bestaat_niet: index 5, er zijn 2 lagen$/],
+  ] as const) await assert.rejects(app.run('paint_laag_wijzigen', args), error);
+  await assert.rejects(app.run('paint_laag_verwijderen', { indices: [0, 9] }), /^Error: laag_bestaat_niet: index 9, er zijn 2 lagen$/);
+  for (const [vorm, error] of [
+    [{ soort: 'ellips', van: { x: 1, y: 1 } }, /^Error: ongeldige_argumenten: vormen\.0\.naar ontbreekt voor ellips$/],
+    [{ soort: 'tekst', tekst: 'a' }, /^Error: ongeldige_argumenten: vormen\.0\.op ontbreekt voor tekst$/],
+    [{ soort: 'penseel' }, /^Error: ongeldige_argumenten: vormen\.0\.punten ontbreekt voor penseel$/],
+  ] as const) await assert.rejects(app.run('paint_tekenen', { vormen: [vorm] }), error);
+  // A coordinate beyond ±8192 is named by its place again: the shape and the Dutch field.
+  const line = { soort: 'lijn', van: { x: 1, y: 1 }, naar: { x: 5, y: 5 } };
+  for (const [vormen, error] of [
+    [[{ soort: 'rechthoek', van: { x: 9000, y: 1 }, naar: { x: 5, y: 5 } }], /^Error: ongeldige_argumenten: vormen\.0\.van\.x is at most 8192$/],
+    [[line, { ...line, naar: { x: 5, y: -9000 } }], /^Error: ongeldige_argumenten: vormen\.1\.naar\.y is at least -8192$/],
+    [[line, { soort: 'tekst', tekst: 'a', op: { x: 1, y: 9000 } }], /^Error: ongeldige_argumenten: vormen\.1\.op\.y is at most 8192$/],
+    [[{ soort: 'penseel', punten: [{ x: 1, y: 1 }, { x: -9000, y: 1 }] }], /^Error: ongeldige_argumenten: vormen\.0\.punten\.1\.x is at least -8192$/],
+  ] as const) await assert.rejects(app.run('paint_tekenen', { vormen }), error);
+  await assert.rejects(app.run('paint_laag_wijzigen', { index: 0, verschuif: { x: 9000, y: 0 } }), /^Error: ongeldige_argumenten: verschuif\.x is at most 8192$/);
+  await assert.rejects(app.run('paint_laag_wijzigen', { index: 1, verschuif: { x: 0, y: -9000 } }), /^Error: ongeldige_argumenten: verschuif\.y is at least -8192$/);
+  assert.equal(state.past.length, steps + 1, 'a refusal is no undo step');
+  assert.equal(state.doc, before, 'a refusal changes nothing');
+  const full = { ...newDocument(16, 16), operations: Array.from({ length: 2000 }, () => ({ type: 'brush' as const, points: [{ x: 1, y: 1 }], color: '#000000', size: 1, opacity: 1 })) };
+  await assert.rejects(setup(full).app.run('paint_tekenen', { vormen: [{ soort: 'penseel', punten: [{ x: 2, y: 2 }] }] }), /^Error: te_veel_lagen: maximaal 2000$/);
 });
