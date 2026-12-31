@@ -1,13 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { request as httpRequest } from 'node:http';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { newDocument, documentSchema, type Operation } from '../shared/document.js';
 import { renderPng } from '../services/renderer.js';
-import { createApi } from '../services/api.js';
 
 async function pixels(operations: Operation[], background = '#ffffff') {
   const png = await renderPng({ ...newDocument(64, 64), background, operations });
@@ -26,34 +21,6 @@ test('transparent export and single brush dots preserve alpha', async () => {
 test('document limits reject oversized or malformed input', () => {
   assert.throws(() => newDocument(4096, 4096)); assert.throws(() => newDocument(-1, 100));
   assert.equal(documentSchema.safeParse({ ...newDocument(), operations: [{ type: 'fill', at: { x: NaN, y: 0 }, color: 'red' }] }).success, false);
-});
-test('API enforces auth, origins, validation, persistence and revision conflicts', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'paint-api-')), token = 'test-token-with-at-least-32-characters';
-  const server = createApi({ directory, token });
-  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
-  const address = server.address(); assert(address && typeof address !== 'string');
-  const base = `http://127.0.0.1:${address.port}`;
-  const call = (path: string, method = 'GET', body?: unknown) => fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  try {
-    assert.equal((await fetch(base + '/health')).status, 401);
-    assert.equal((await fetch(base + '/health', { headers: { Origin: 'https://evil.example', Authorization: `Bearer ${token}` } })).status, 403);
-    const reboundStatus = await new Promise<number | undefined>((resolve, reject) => {
-      const request = httpRequest(base + '/health', { headers: { Host: 'evil.example', Authorization: `Bearer ${token}` } }, response => { response.resume(); resolve(response.statusCode); });
-      request.on('error', reject); request.end();
-    });
-    assert.equal(reboundStatus, 403);
-    assert.equal((await call('/v1/documents', 'POST', { ...newDocument(), width: 99999 })).status, 400);
-    const created = await (await call('/v1/documents', 'POST', newDocument(64, 64, 'API test'))).json();
-    const shape = { type: 'rectangle', from: { x: 5, y: 5 }, to: { x: 55, y: 55 }, color: '#d97706', size: 2, filled: true };
-    const concurrent = await Promise.all([call(`/v1/documents/${created.id}/operations`, 'POST', { operations: [shape], expectedRevision: 1 }), call(`/v1/documents/${created.id}/operations`, 'POST', { operations: [shape], expectedRevision: 1 })]);
-    assert.deepEqual(concurrent.map(r => r.status).sort(), [200, 409]);
-    const fetched = await (await call(`/v1/documents/${created.id}`)).json(); assert.equal(fetched.revision, 2); assert.equal(fetched.document.operations.length, 1);
-    const png = await call(`/v1/documents/${created.id}/export.png`); assert.equal(png.headers.get('content-type'), 'image/png');
-    assert.equal(Buffer.from(await png.arrayBuffer()).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-    const undone = await (await call(`/v1/documents/${created.id}/undo`, 'POST', { expectedRevision: 2 })).json(); assert.equal(undone.document.operations.length, 0);
-    const list = await (await call('/v1/documents')).json(); assert.equal(list[0].name, 'API test');
-    const { DocumentStore } = await import('../services/store.js'); assert.equal(new DocumentStore(join(directory, 'documents')).get(created.id).revision, 3);
-  } finally { await new Promise<void>(r => server.close(() => r())); rmSync(directory, { recursive: true, force: true }); }
 });
 test('rectangle and straight line edges are pixel-aligned with no partial alpha for odd line widths', async () => {
   const rect: Operation = { type: 'rectangle', from: { x: 8, y: 8 }, to: { x: 50, y: 50 }, color: '#000000', size: 5, opacity: 1, filled: false };

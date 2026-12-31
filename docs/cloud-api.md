@@ -2,7 +2,7 @@
 
 This service lets apps, scripts and AI agents of a SuperCloud environment edit images without the editor: resize, crop, draw shapes and text, list layers and convert to PNG or SVG. It runs the same code as the app: the tools are the `paint_*` tools of the SuperCloud assistant (`src/siteAppTools.ts`), with the same input schemas and the same image commands as the ribbon. There is no window and no local workspace.
 
-This is not the local desktop API on `127.0.0.1:47831` (documents stored in `.paint-data/`): see [desktop API](API.md) and [MCP over stdio](MCP.md).
+This is not `paint-cli`, the command line, MCP server and API next to the desktop app, which works in the documents on your own computer: see [paint-cli](CLI.md).
 
 **Human in the loop.** The service writes nowhere and keeps nothing: it takes an image or a drawing, applies one tool and returns the result. It has no users, no storage and no access to Docs. Saving the result in Docs, or anything else that changes data, is done by the SuperCloud, and only after the user has confirmed it. Reading and computing the assistant may do on its own.
 
@@ -18,7 +18,7 @@ This is not the local desktop API on `127.0.0.1:47831` (documents stored in `.pa
 
 Every tool takes its own parameters plus **exactly one** of:
 
-- `tekening`: a Paint document, the JSON the app stores (`"format": "openaec-paint"`, see [desktop API](API.md) for an example);
+- `tekening`: a Paint document, the JSON the app stores (`"format": "openaec-paint"`, see [The drawing](#the-drawing) below);
 - `afbeelding`: `{ "format": "png", "data": "<base64>", "name": "foto.png" }` (`name` is optional). At most 32 megapixel (larger: 422 `TE_GROOT`); like opening it in the app, an image over 4096 px a side or 8 megapixel is scaled down to fit.
 
 The answer always has `resultaat`, what the tool says about the image. Beside it:
@@ -41,6 +41,33 @@ A file in an answer (`afbeelding` and `bestand`) looks like this:
 ```
 
 Path-like arguments (absolute paths, `file:` and `..`; free text in `tekst` excepted) are refused with a 422 `PAD_NIET_TOEGESTAAN`. The service never reads files or fetches URLs: the image or drawing comes in the body.
+
+### The drawing
+
+A Paint document as JSON, for example an empty one with a rectangle:
+
+```json
+{
+  "format": "openaec-paint",
+  "version": 1,
+  "name": "Sketch",
+  "width": 1200,
+  "height": 800,
+  "background": "#ffffff",
+  "retainVectors": true,
+  "operations": [{
+    "type": "rectangle",
+    "from": {"x": 100, "y": 100},
+    "to": {"x": 500, "y": 350},
+    "color": "#d97706",
+    "size": 4,
+    "opacity": 1,
+    "filled": false
+  }]
+}
+```
+
+Operations are defined and validated in `shared/document.ts`: brush/eraser use `points`; line/rectangle/ellipse use `from`/`to`; text uses `at`/`text`; fill uses `at`/`color` and optionally `region`, the pixels it covers as a PNG with its place, and `on`, the `id` of the object it belongs to; image uses embedded PNG `data` and optional `sourceSize`. All operations accept an optional affine `transform` array `[a,b,c,d,e,f]`, matching Canvas 2D matrices. Text additionally supports `fontFamily` (`sans-serif`, `serif`, `monospace`) and `bold`. Shapes and text support `size` (1–200) and `opacity` (0–1). Colors use six-digit hex.
 
 ## Keys
 

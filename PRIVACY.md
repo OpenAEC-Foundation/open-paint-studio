@@ -36,11 +36,10 @@ service.
 
 The technical guarantee is the content security policy of the app window, in
 `src-tauri/tauri.conf.json`. The page may only connect to itself, to the
-app's internal channel and to the optional local API on your own computer,
-and may only load fonts from the app itself:
+app's internal channel, and may only load fonts from the app itself:
 
 ```text
-connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:47831
+connect-src 'self' ipc: http://ipc.localhost
 font-src 'self'
 ```
 
@@ -71,18 +70,27 @@ An `.ifcx` file from another tool keeps that tool's header.
 ### Local only, never the internet
 
 - `ipc.localhost` is the internal channel between the window and the app.
-- The REST API and the MCP server (`services/`) are optional developer tools.
-  The installer does not install or start them; you run them yourself with
-  `pnpm api` and `pnpm mcp`. The API listens only on `127.0.0.1` (port 47831
-  by default), refuses other hosts and origins, and requires a bearer token,
-  which it generates in `.paint-data/token`. Documents you send to it are
-  stored in `.paint-data/documents` until you delete them. The app does not
-  remember the token; you enter it per session under **Automation → Connect
-  API**.
-- The MCP server only talks to that local API. The connection is local, but
-  the AI client you connect to it is not part of Paint: if that client uses
-  an online AI service, what it reads or sends through the tools is processed
+- **AI assistants and scripts on your own computer.** While the app is open, it
+  listens for `paint-cli` (the command line, MCP server and API next to the
+  app, [docs/CLI.md](docs/CLI.md)) on `127.0.0.1` only, on a port the system
+  picks. Each start makes a new token in a file in the app's settings folder
+  that only your user account can read; a program proves that it knows the
+  token, without sending it, before the app takes a command. Nothing listens
+  for other computers, and the app does not call an AI service.
+- **What assistants may do is your choice**, under **AI → Connect to AI** in
+  the status bar (*Verbinden met AI* in Dutch): whether assistants may use
+  Paint at all, the folder they may open files from, the folder they may save
+  to, and what happens to their commands while Paint is closed. **By default
+  assistants may use Paint, and both folders are your Documents folder.**
+  Switch off *Let AI assistants use Paint* to stop that; it counts from the
+  next command. When the OpenAEC launcher is installed, it decides this for
+  all OpenAEC apps, and the app only shows its choice.
+- The AI client you connect is not part of Paint: if that client uses an
+  online AI service, what it reads or sends through Paint's tools is processed
   by that provider under your own agreement with that provider.
+- `paint-cli serve` is an HTTP API for programs on this computer: it also
+  listens on `127.0.0.1` only, needs a key, and refuses every request from a
+  web page (with an `Origin` header). It only runs when you start it.
 
 ### What the app keeps on your computer
 
@@ -90,8 +98,9 @@ An `.ifcx` file from another tool keeps that tool's header.
 | --- | --- | --- |
 | A draft of every open tab: the drawing with its images and, for a drawing from an `.ifcx` file, that file's path, name and text | IndexedDB database `openaec-paint` | to restore your work after a crash or restart |
 | Theme and language | `localStorage` keys `paint-theme` and `paint-language` | to start with your settings |
+| What assistants may do (`agents.json`); while the app or `paint-cli` runs, its port and token (`agent-connection-*.json`, `agent-control-*.token`), and which file was in front (`agent-document-*.json`, kept for a week) | the settings folder `%APPDATA%\OpenAEC\paint` (Windows), `~/Library/Application Support/OpenAEC/paint` (macOS), `~/.config/openaec/paint` (Linux) | to let `paint-cli` find the open app, and go on in the same file when the app closes |
 
-Both live in the data folder of the app window, under the app identifier
+The first two live in the data folder of the app window, under the app identifier
 `org.openaec.paint-studio`:
 
 - **Windows:** `%LOCALAPPDATA%\org.openaec.paint-studio\`
@@ -125,8 +134,8 @@ In the SuperCloud, Paint runs inside the workplace page of your SuperCloud
 environment, in a sandboxed frame. Apart from loading its own files from the
 bundle, Paint itself contacts no server: it talks only to the page around it,
 through the host interface described in [docs/SUPERCLOUD.md](docs/SUPERCLOUD.md).
-The local draft (IndexedDB), the local API and the link to the OpenAEC-Blueprint
-repository are switched off in this build.
+The local draft (IndexedDB), the link for AI assistants on your own computer
+and the link to the OpenAEC-Blueprint repository are switched off in this build.
 
 What Paint passes to the SuperCloud:
 

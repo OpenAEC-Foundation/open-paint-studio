@@ -6,10 +6,6 @@ programs. It runs the module of Paint (`src/module`) in V8, so it needs neither 
 `src-tauri/src/bin/paint-cli.rs` on the shared OpenAEC crates `openaec-command` and `openaec-session`
 (`openaec/GIDS.md`).
 
-> **Until part 4 of #22 is released**, the app itself does not answer `paint-cli` yet. `send`, `mcp` and `serve` without
-> `--headless` then only work while the app is closed and with `--when-closed headless` (see below). `run`, `commands`
-> and everything with `--headless` work now.
-
 ## Where it is
 
 | Installed with | Program |
@@ -66,7 +62,7 @@ paint-cli send canvas.background '{"color": "#fef3c7"}'
 window that keeps the document until `paint-cli headless --stop` (which saves first). What happens when neither is there
 is what the person chose in the app, or `--when-closed`:
 
-- `launch`: start the app and send it there (needs part 4 of #22),
+- `launch`: start the app and send it there (the default),
 - `headless`: the server without a window,
 - `error`: stop with an error.
 
@@ -87,7 +83,7 @@ line gets:
 ```
 
 With `--headless` it works in a document of its own, with only the folders that are given; otherwise in the open document,
-as `send`. The Node MCP server of `docs/MCP.md` is something else: it talks to the local Paint API.
+as `send`.
 
 ## serve: the API
 
@@ -100,6 +96,33 @@ HTTP on this computer only. The first line it prints has the url and a new key; 
 With the SHA-256 of a key of your own in `API_KEY_SHA256`, that key counts. `GET /v1/openapi.json` describes it,
 `GET /v1/tools` lists every command, `POST /v1/tools/<id>` runs one with its parameters as the body, and `POST /mcp` is the
 MCP server over HTTP. Requests from a browser (with an `Origin`) are refused.
+
+## The link with the open app
+
+While the app is open, it listens for `paint-cli` on `127.0.0.1` only, on a port the system picks. It writes the port in
+`agent-connection-<port>.json` in its settings folder, and a new token for every start in `agent-control-<port>.token`,
+a file that only this user can read (`0600` on Linux and macOS; on Windows the folder is the user's own). `paint-cli`
+proves that it knows the token, and the app that it knows it too, without sending it; a program that took over the port
+learns nothing. The settings folder is `%APPDATA%\OpenAEC\paint` on Windows, `~/Library/Application Support/OpenAEC/paint`
+on macOS and `~/.config/openaec/paint` on Linux (`$XDG_CONFIG_HOME/openaec/paint`).
+
+What assistants may do is the person's choice, kept in `agents.json` in that folder and read again for every command. An
+assistant has no command to change it. In the app it is under **AI → Connect to AI** in the status bar (*Verbinden met
+AI* in Dutch):
+
+- **Let AI assistants use Paint.** On by default. Off, every command of an assistant is refused, in the app and without a
+  window; the person's own documents still move along when the app opens or closes.
+- **Read from** and **Save to**: the folders an assistant may open files from and save files to. Empty is the folder
+  Documents, so **by default assistants may open and save files in your Documents folder**. A file the person opened
+  in the app may be saved by an assistant too.
+- **When Paint is closed**: start Paint (the default), go on without a window, or tell the assistant.
+
+When the OpenAEC launcher is installed, it decides this for every OpenAEC app, and the app only shows its choice.
+
+In the open app an assistant's command is one step that Ctrl+Z takes back, as if the person clicked it. The app waits
+while the person is drawing, and refuses while it asks the person something. When the app closes, an assistant goes on with
+the document that was in front, as *When Paint is closed* says; what it did without a window comes back in the app when
+it opens again.
 
 ## Exit status
 
