@@ -1,9 +1,9 @@
 // The .ifcx of a drawing. A file belongs to everyone: what other software or a colleague put in it stays, to the digit,
 // and only what the user changed is changed. The comparing is done by the library all OpenAEC tools share
 // (openaec/crates/openaec-file): the desktop app calls it when it writes, the browser has it as WebAssembly.
-import { withIds, type PaintDocument } from '../shared/document';
-import { drawingIfcx, placesOf, readIfcxText, maxBytes, places, type Places } from '../shared/ifcx';
-import { fixFills, type RenderedCanvas } from './documentCommands';
+import { withIds, type PaintDocument } from '../shared/document.js';
+import { drawingIfcx, placesOf, readIfcxText, maxBytes, places, type Places } from '../shared/ifcx.js';
+import { fixFills, type RenderedCanvas } from './documentCommands.js';
 
 type Render = (doc: PaintDocument) => Promise<RenderedCanvas>;
 /** What Paint made of a file right after opening it: only what differs from this is a change by the user. */
