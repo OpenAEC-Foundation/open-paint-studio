@@ -164,12 +164,15 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install -y xvfb
+          # Without a screen check_tool.py says "not tried" for the open app, and that would pass.
+          command -v Xvfb >/dev/null || { echo 'Xvfb is missing, so the open app would not be tried'; exit 1; }
           changes=()
           while IFS= read -r line || [ -n "$line" ]; do
             case "$line" in ''|'#'*) ;; *) changes+=(--change "$line") ;; esac
           done < openaec/changes.txt
           python3 openaec/check/check_tool.py src-tauri/target/release/paint-cli --file openaec/everything.ifcx "${changes[@]}" \
-            --app src-tauri/target/release/openaec-paint-studio --commands-only
+            --app src-tauri/target/release/openaec-paint-studio --commands-only | tee "$RUNNER_TEMP/check-app.txt"
+          if grep -F 'not tried: there is no screen' "$RUNNER_TEMP/check-app.txt"; then echo 'The open app was not tried'; exit 1; fi
       - name: Sign and verify distributable artifacts
         if: github.event_name == 'workflow_dispatch' && inputs.sign
         env:

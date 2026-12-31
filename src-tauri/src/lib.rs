@@ -61,18 +61,18 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .build(tauri::generate_context!())
         .expect("Unable to start OpenAEC Paint Studio")
-        .run(|_app, _event| {
+        .run(|app, event| {
             // The app closes: assistants find it closed, and what they send goes to paint-cli without a window.
-            if let tauri::RunEvent::Exit = _event {
-                _app.state::<openaec_agent::AgentState>().stop();
+            if let tauri::RunEvent::Exit = event {
+                app.state::<openaec_agent::AgentState>().stop();
             }
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Opened { urls } = _event {
-                let state = _app.state::<OpenFiles>();
+            if let tauri::RunEvent::Opened { urls } = event {
+                let state = app.state::<OpenFiles>();
                 if let Ok(mut paths) = state.0.lock() {
                     paths.extend(urls.into_iter().filter_map(|url| url.to_file_path().ok()).filter(|path| path.is_file()));
                 }
-                let _ = _app.emit("paint-open-files", ());
+                let _ = app.emit("paint-open-files", ());
             }
         });
 }
