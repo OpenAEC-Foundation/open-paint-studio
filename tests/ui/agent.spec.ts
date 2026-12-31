@@ -13,7 +13,7 @@ const dialog = (page: Page) => page.getByRole('dialog', { name: 'Verbinden met A
 const background = (page: Page) => page.locator('.paint-ribbon select[aria-label="Achtergrond"]');
 
 type Call = { command: string; args: Record<string, unknown> };
-type Mock = { calls: Call[]; handlers: Record<string, number>; info: unknown };
+type Mock = { calls: Call[]; handlers: Record<string, number>; info: unknown; infoFail?: string; settingsFail?: string };
 const info = (launcher = false) => ({ settings: { allow: true, whenAppClosed: 'launch', readFolder: '', writeFolder: '' }, launcher, connect: 'paint-cli connect', json: '{"mcpServers": {}}' });
 
 /** The desktop app, with the link for assistants answered in the page itself. */
@@ -28,7 +28,8 @@ async function desktop(page: Page, start: Partial<Mock> = {}) {
         mock.calls.push({ command, args });
         switch (command) {
           case 'plugin:event|listen': mock.handlers[args.event as string] = args.handler as number; return next++;
-          case 'agent_info': return mock.info;
+          case 'agent_info': if (mock.infoFail) throw mock.infoFail; return mock.info;
+          case 'agent_settings': if (mock.settingsFail) throw mock.settingsFail; return null;
           case 'launch_file': return null;
           case 'huisstijl_status': case 'huisstijl_logo': return null;
           default: return null;
@@ -66,8 +67,16 @@ async function line(page: Page, y: number) {
 }
 
 test('in the browser there is no AI button and no link', async ({ page }) => {
+  const requests: string[] = [], said: string[] = [];
+  page.on('request', request => requests.push(request.url())); page.on('console', message => said.push(message.text()));
   await page.goto('/'); await saved(page);
   await expect(page.locator('.ai-status')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Verbinden met AI' })).toHaveCount(0);
+  await page.waitForTimeout(500);
+  // Nothing of the link is asked for (the window of AI is not even loaded, nothing goes elsewhere), and nothing is said about it.
+  const here = new URL(page.url()).origin;
+  expect(requests.filter(url => /AiDialog/.test(url) || (!url.startsWith(here) && !/^(data|blob):/.test(url)))).toEqual([]);
+  expect(said.filter(text => /\bAI\b|agent|assistant/i.test(text))).toEqual([]);
 });
 
 test.describe('desktop app', () => {
@@ -168,5 +177,184 @@ test.describe('desktop app', () => {
     await expect(dialog(page).getByLabel('Als Paint dicht is')).toBeDisabled();
     for (const button of await dialog(page).getByRole('button', { name: 'Kiezen…' }).all()) await expect(button).toBeDisabled();
     await expect(dialog(page).getByRole('button', { name: /Kopiëren/ }).first()).toBeEnabled();
+  });
+});
+
+/** An assistant gives a command and the person clicks at the same moment: both in one turn of the page. */
+async function sendAndClick(page: Page, command: string, params: Record<string, unknown>, selector: string) {
+  const ticket = ++tickets;
+  await page.evaluate(([ticket, command, params, selector]) => {
+    const { agentMock, agentCallbacks } = window as unknown as { agentMock: Mock; agentCallbacks: Record<number, (event: unknown) => void> };
+    agentCallbacks[agentMock.handlers['agent-command']]({ event: 'agent-command', id: 1, payload: { ticket, command, params } });
+    (document.querySelector(selector as string) as HTMLElement).click();
+  }, [ticket, command, params, selector] as const);
+  return ticket;
+}
+const answered = async (page: Page, ticket: number) => (await argsOf(page, 'agent_reply')).some(args => args.ticket === ticket);
+const surfaceBox = async (page: Page) => (await page.getByLabel('Drawing surface', { exact: true }).boundingBox())!;
+const rectangle = (x: number) => ({ kind: 'rectangle', from: { x, y: 500 }, to: { x: x + 30, y: 530 }, color: '#1b3a5c', size: 4 });
+/** The window is asked to close, as Tauri does when the person clicks the cross. */
+const closeWindow = (page: Page) => page.evaluate(() => {
+  const { agentMock, agentCallbacks } = window as unknown as { agentMock: Mock; agentCallbacks: Record<number, (event: unknown) => void> };
+  agentCallbacks[agentMock.handlers['tauri://close-requested']]({ event: 'tauri://close-requested', id: 2, payload: null });
+});
+const destroyed = async (page: Page) => (await commands(page)).includes('plugin:window|destroy');
+
+
+test.describe('the person stays in charge', () => {
+  test('while the person drags an object an assistant waits; the object lands where the person put it', async ({ page }) => {
+    await desktop(page);
+    expect((await ask(page, 'draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 100, y: 100 }, to: { x: 400, y: 300 }, color: '#1b3a5c', filled: true }] })).error).toBeNull();
+    const left = async () => (await ask(page, 'object.list')).ok as { objects: { bounds: { x: number } }[] };
+    const before = (await left()).objects[0].bounds.x;
+    await page.locator('.ribbon-tools').getByRole('button', { name: 'Objecten selecteren', exact: true }).click();
+    const box = await surfaceBox(page), scale = box.width / 1200;
+    await page.mouse.move(box.x + 250 * scale, box.y + 200 * scale); await page.mouse.down(); await page.mouse.move(box.x + 250 * scale + 60, box.y + 200 * scale, { steps: 4 });
+    const ticket = await send(page, 'draw.shapes', { shapes: [rectangle(700)] });
+    await page.waitForTimeout(500); expect(await answered(page, ticket)).toBe(false);
+    await page.mouse.move(box.x + 250 * scale + 120, box.y + 200 * scale, { steps: 4 }); await page.mouse.up();
+    expect((await reply(page, ticket)).error).toBeNull();
+    await expect(items(page)).toHaveCount(2);
+    const moved = (await left()).objects[0].bounds.x;
+    expect(Math.abs(moved - before - 120 / scale)).toBeLessThan(3);
+    // Undo: first the shape of the assistant, then the move of the person.
+    await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect(items(page)).toHaveCount(1);
+    expect((await left()).objects[0].bounds.x).toBeCloseTo(moved, 0);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect.poll(async () => (await left()).objects[0].bounds.x).toBeCloseTo(before, 0);
+  });
+
+  // TODO(#22): an assistant puts in the text the person is still typing (App.tsx:635, before → applyText), and what the person
+  // types next is taken as keys of the tools: "brec" picks the brush, rectangle, eraser and crop. Remove test.fail once fixed.
+  test('while the person types a text an assistant does not take the field away', async ({ page }) => {
+    test.fail();
+    await desktop(page);
+    await page.getByRole('button', { name: 'Tekst', exact: true }).click(); await page.getByLabel('Drawing surface', { exact: true }).click({ position: { x: 80, y: 80 } });
+    const field = page.getByLabel('Tekstinhoud', { exact: true });
+    await page.keyboard.type('Hallo');
+    const ticket = await send(page, 'canvas.background', { color: '#00ff00' });
+    await page.waitForTimeout(500);
+    await page.keyboard.type(' brec');
+    await expect(page.getByLabel('Drawing surface', { exact: true })).toHaveClass(/tool-text/);
+    await expect(field).toHaveValue('Hallo brec');
+    await page.keyboard.press('Control+Enter'); await expect(items(page).last()).toContainText('Tekst');
+    expect((await reply(page, ticket)).error).toBeNull();
+  });
+
+  test('with a window of the person open an assistant goes on, and the window stays as it was', async ({ page }) => {
+    await desktop(page);
+    await page.locator('.document-bar').getByRole('button', { name: 'Nieuw canvas' }).click();
+    const name = page.getByRole('dialog', { name: 'Nieuw canvas' }).getByLabel('Naam');
+    await expect(name).toBeFocused(); await page.keyboard.type(' plan');
+    expect((await ask(page, 'draw.shapes', { shapes: [rectangle(100)] })).error).toBeNull();
+    await expect(items(page)).toHaveCount(1);
+    await expect(name).toBeFocused(); await expect(name).toHaveValue('Untitled 2 plan');
+    await page.keyboard.press('Escape'); await expect(page.locator('dialog[open]')).toHaveCount(0); await expect(tabs(page)).toHaveCount(1);
+  });
+
+  test('a fill that is still being worked out comes first, then the assistant, each one step', async ({ page }) => {
+    await desktop(page);
+    // A drawing that takes the fill a while: an outline and many strokes inside it.
+    const strokes = Array.from({ length: 49 }, (_, n) => ({ kind: 'brush', points: Array.from({ length: 400 }, (_, i) => ({ x: 120 + (i * 37 + n * 13) % 760, y: 120 + ((i * 53 + n * 29) % 560) })), color: '#0e7c66', size: 1 }));
+    expect((await ask(page, 'draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 100, y: 100 }, to: { x: 900, y: 700 }, color: '#1b3a5c', size: 6 }, ...strokes] })).error).toBeNull();
+    await page.locator('.ribbon-tools').getByRole('button', { name: 'Vullen', exact: true }).click();
+    const box = await surfaceBox(page);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const ticket = await send(page, 'draw.shapes', { shapes: [rectangle(950)] });
+    expect((await reply(page, ticket)).error).toBeNull();
+    // The list shows the objects by layer (a fill goes under its outline); Undo shows the order: first the assistant, then the fill.
+    await expect(items(page)).toHaveCount(52); await expect(items(page).filter({ hasText: 'Vullen' })).toHaveCount(1);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(items(page)).toHaveCount(51); await expect(items(page).filter({ hasText: 'Vullen' })).toHaveCount(1);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(items(page)).toHaveCount(50); await expect(items(page).filter({ hasText: 'Vullen' })).toHaveCount(0);
+  });
+
+  test('an assistant and the Undo of the person at the same moment: each is one whole step', async ({ page }) => {
+    await desktop(page); await line(page, 100);
+    const ticket = await sendAndClick(page, 'canvas.background', { color: '#ff0000' }, '.titlebar button[aria-label="Undo"], button[aria-label="Undo"]');
+    expect((await reply(page, ticket)).error).toBeNull();
+    await page.waitForTimeout(300);
+    const [count, color] = [await items(page).count(), await background(page).inputValue()];
+    // Either the Undo came first (the line is gone, the background red) or the assistant (the line is there, its red undone).
+    expect([[0, '#ff0000'], [1, '#ffffff']]).toContainEqual([count, color]);
+    const redo = page.getByRole('button', { name: 'Redo', exact: true });
+    if (count === 1) { await redo.click(); await expect(items(page)).toHaveCount(1); await expect(background(page)).toHaveValue('#ff0000'); }
+    // The step of the assistant after the Undo of the person took the line out of Redo, as a step of the person would.
+    else await expect(redo).toBeDisabled();
+  });
+
+  test('with two tabs an assistant works on the one in front, and the other stays as it was', async ({ page }) => {
+    await desktop(page); await line(page, 100);
+    await page.locator('.document-bar').getByRole('button', { name: 'Nieuw canvas' }).click();
+    await page.getByRole('dialog', { name: 'Nieuw canvas' }).getByRole('button', { name: 'Canvas maken', exact: true }).click();
+    await expect(tabs(page)).toHaveCount(2); await expect(items(page)).toHaveCount(0);
+    expect((await ask(page, 'draw.shapes', { shapes: [rectangle(100)] })).error).toBeNull();
+    await expect(items(page)).toHaveCount(1);
+    // The person goes to the first tab while an assistant gives a command: it lands in one tab only, in front when it ran.
+    const ticket = await sendAndClick(page, 'canvas.background', { color: '#ff0000' }, '.document-tab:first-child .tab-select');
+    expect((await reply(page, ticket)).error).toBeNull();
+    await expect(page.locator('.document-tab').first()).toHaveClass(/active/);
+    const first = await background(page).inputValue(); await expect(items(page)).toHaveCount(1);
+    await tabs(page).nth(1).click(); const second = await background(page).inputValue(); await expect(items(page)).toHaveCount(1);
+    expect([first, second].sort()).toEqual(['#ff0000', '#ffffff']);
+  });
+
+  test('20 commands quickly in a row: each answered in order, each one step', async ({ page }) => {
+    await desktop(page);
+    const first = tickets + 1;
+    await page.evaluate(([first, shapes]) => {
+      const { agentMock, agentCallbacks } = window as unknown as { agentMock: Mock; agentCallbacks: Record<number, (event: unknown) => void> };
+      shapes.forEach((shape, n) => agentCallbacks[agentMock.handlers['agent-command']]({ event: 'agent-command', id: 1, payload: { ticket: first + n, command: 'draw.shapes', params: { shapes: [shape] } } }));
+    }, [first, Array.from({ length: 20 }, (_, n) => rectangle(40 * n + 10))] as const);
+    tickets += 20;
+    await expect.poll(async () => (await argsOf(page, 'agent_reply')).length, { timeout: 20_000 }).toBe(20);
+    const replies = await argsOf(page, 'agent_reply');
+    expect(replies.map(args => args.ticket)).toEqual(Array.from({ length: 20 }, (_, n) => first + n));
+    expect(replies.every(args => args.error === null)).toBe(true);
+    await expect(items(page)).toHaveCount(20);
+    await page.keyboard.press('Control+z'); await expect(items(page)).toHaveCount(19);
+  });
+
+  test('every command gets an answer: unknown, wrong, refused or failing', async ({ page }) => {
+    await desktop(page);
+    for (const [command, params] of [['no.such.command', {}], ['draw.shapes', { shapes: [] }], ['draw.shapes', { shapes: [{ kind: 'star' }] }], ['canvas.background', { color: 12 }], ['image.crop', { x: 0, y: 0, width: 0, height: 0 }], ['document.select', { index: -1 }], ['file.open', { path: 42 }], ['edit.redo', {}]] as const) {
+      const answer = await ask(page, command, params);
+      expect(answer.error, `${command} ${JSON.stringify(params)}`).toEqual(expect.any(String));
+      expect(answer.ok, command).toBeNull();
+    }
+    // And Paint still listens.
+    expect((await ask(page, 'canvas.background', { color: '#00ff00' })).error).toBeNull();
+    await expect(items(page)).toHaveCount(0); await expect(background(page)).toHaveValue('#00ff00');
+  });
+
+  // TODO(#22): the sign goes off (paintAgent.ts:153, doing(null)) before the answer is sent (:156), and the window only waits for
+  // the sign (App.tsx:1283): it may close before the answer went back. In the production build it does so every time.
+  test.fixme('closing the window while an assistant works waits for its answer, at most 5 s', async ({ page }) => {
+    await desktop(page);
+    // It finishes: the answer goes back first, then the window closes.
+    await page.locator('.ribbon-tools').getByRole('button', { name: 'Lijn', exact: true }).click();
+    const box = await surfaceBox(page);
+    await page.mouse.move(box.x + 60, box.y + 80); await page.mouse.down(); await page.mouse.move(box.x + 300, box.y + 80, { steps: 4 });
+    const ticket = await send(page, 'canvas.background', { color: '#00ff00' });
+    await closeWindow(page); await page.waitForTimeout(800);
+    expect(await destroyed(page)).toBe(false);
+    await page.mouse.up();
+    await expect.poll(() => destroyed(page)).toBe(true);
+    const order = await commands(page);
+    expect(order.indexOf('agent_reply')).toBeLessThan(order.indexOf('plugin:window|destroy'));
+  });
+
+  test('closing the window while an assistant waits for the person: it closes after 5 s', async ({ page }) => {
+    await desktop(page);
+    await page.locator('.ribbon-tools').getByRole('button', { name: 'Lijn', exact: true }).click();
+    const box = await surfaceBox(page);
+    await page.mouse.move(box.x + 60, box.y + 80); await page.mouse.down(); await page.mouse.move(box.x + 300, box.y + 80, { steps: 4 });
+    await send(page, 'canvas.background', { color: '#00ff00' });
+    const start = Date.now(); await closeWindow(page);
+    await page.waitForTimeout(4000); expect(await destroyed(page)).toBe(false);
+    await expect.poll(() => destroyed(page), { intervals: [100], timeout: 3000 }).toBe(true);
+    expect(Date.now() - start).toBeLessThan(6000);
+    await page.mouse.up();
   });
 });
