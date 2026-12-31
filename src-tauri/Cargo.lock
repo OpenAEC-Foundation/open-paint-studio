@@ -2418,6 +2418,7 @@ dependencies = [
  "openaec-file",
  "openaec-huisstijl",
  "openaec-session",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
