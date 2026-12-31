@@ -332,7 +332,7 @@ async function bundle() {
   const vite = createRequire(import.meta.url).resolve('vite');
   const esbuild = createRequire(vite)('esbuild') as { build(options: object): Promise<{ outputFiles: { text: string }[] }> };
   const { outputFiles } = await esbuild.build({
-    entryPoints: [fileURLToPath(new URL('../src/module/module.ts', import.meta.url))], bundle: true, write: false,
+    entryPoints: [fileURLToPath(new URL('../src/module/commands.ts', import.meta.url))], bundle: true, write: false,
     format: 'iife', globalName: 'openaec', platform: 'browser', target: 'es2023', charset: 'utf8', loader: { '.ifcx': 'json' },
     define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'process.env.NODE_ENV': '"production"' },
   });

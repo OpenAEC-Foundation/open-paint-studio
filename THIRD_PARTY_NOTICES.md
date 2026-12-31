@@ -124,6 +124,8 @@ Paint takes shared OpenAEC code from [OpenAEC-Foundation/OpenAEC-Blueprint](http
 
 - Compiled into the prebuilt V8 library, each under its own license: Abseil (Apache-2.0), Highway (Apache-2.0 or BSD-3-Clause), libc++, libc++abi, libunwind and LLVM libc (Apache-2.0 with LLVM exception), fast_float (Apache-2.0, MIT or BSL-1.0), simdutf (Apache-2.0 or MIT), Dragonbox (Apache-2.0 with LLVM exception or BSL-1.0), FP16 (MIT) and PartitionAlloc of Chromium (BSD-3-Clause, the V8 authors' terms above).
 
+The program without a window (`paint-cli`) also contains CanvasKit (`canvaskit-wasm` 0.42.0, Skia compiled to WebAssembly), copyright (c) 2011 Google Inc., under the BSD 3-Clause License: `public/licenses/CanvasKit-LICENSE.txt`. It contains the fonts Liberation Sans, Liberation Serif and Liberation Mono 2.1.5 (regular and bold), digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine, copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation, under the SIL Open Font License 1.1: `public/licenses/Liberation-OFL.txt`. The font files are unchanged and packed with gzip. The web app contains neither CanvasKit nor the Liberation fonts. The desktop app installs both license files next to this one.
+
 ## License texts
 
 The full texts of the GNU Lesser General Public License 3.0 and the GNU General Public License 3.0, which LGPL-3.0 builds on, are in `openaec/LICENSE-LGPL-3.0` and `openaec/LICENSE-GPL-3.0`, unchanged from the Free Software Foundation. The desktop app installs them, with this file, in the `licenses` folder of its resources.

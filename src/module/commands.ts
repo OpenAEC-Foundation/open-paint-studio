@@ -3,6 +3,7 @@
 // the end of this file), so nothing here or in what it imports touches window, document, React or @tauri-apps: pixels
 // come from `ctx.render`, and a file is written by `ctx.write`. A command never changes the drawing it gets; it gives a new one.
 import { documentSchema, newDocument, operationSchema, withIds, type Operation, type PaintDocument, type Point } from '../../shared/document.js';
+import { bytesOfDataUrl } from '../../shared/base64.js';
 import { drawingIfcx, ifcxbBytes, places, rasterAttribute, textOfIfcx, type Places } from '../../shared/ifcx.js';
 import { operationBounds, transformedOperation, withFills } from '../../shared/geometry.js';
 import { documentSvg } from '../../shared/svg.js';
@@ -348,7 +349,7 @@ async function plainOf(drawing: PaintDocument, at: Places) {
 }
 /** The bytes of a file as the session gives them: text, or `data:;base64,…` when it is not text. */
 const bytesOf = (text: string) => text.startsWith('data:')
-  ? Uint8Array.from(atob(text.slice(text.indexOf(',') + 1)), character => character.charCodeAt(0)) : new TextEncoder().encode(text);
+  ? bytesOfDataUrl(text) : new TextEncoder().encode(text);
 
 /**
  * Takes the drawing out of a file: an .ifcx, an .ifcxb (as `data:;base64,…`), or an image when the host can decode one.

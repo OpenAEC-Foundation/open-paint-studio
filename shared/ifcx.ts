@@ -1,5 +1,6 @@
 import { encode, decode } from 'cborg';
 import { z } from 'zod';
+import { fromBase64 } from './base64.js';
 import { packageVersion } from './version.js';
 import { documentSchema, embeddedImage, newDocument, operationTypes, type PaintDocument } from './document.js';
 import { idFrom } from '../src/openaec-kit/ids.js';
@@ -24,8 +25,7 @@ const containerSchema = z.object({
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
 function crc32(bytes: Uint8Array, from: number, to: number) { let crc = 0xffffffff; for (let i = from; i < to; i++) crc = crcTable[(crc ^ bytes[i]) & 255] ^ (crc >>> 8); return (crc ^ 0xffffffff) >>> 0; }
 function pngBytes(uri: string) {
-  const binary = atob(uri.slice('data:image/png;base64,'.length));
-  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+  const bytes = fromBase64(uri.slice('data:image/png;base64,'.length));
   const signature = [137,80,78,71,13,10,26,10];
   if (bytes.length < 33 || signature.some((value,index) => bytes[index] !== value) ||
       String.fromCharCode(...bytes.slice(12,16)) !== 'IHDR') throw new Error('Invalid embedded PNG');
