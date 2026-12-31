@@ -1,0 +1,56 @@
+brand:
+  name: "OpenAEC Foundation"
+  short_name: "OpenAEC"
+  tagline: "Build free. Build together."
+  secondary_tagline: "Free and open-source tools for the built environment."
+
+colors:
+  primary: "#D97706"          # Deep orange: headings, labels and lines on white
+  secondary: "#1C1917"        # Black
+  accent: "#F08C0A"           # Orange: large shapes, with black text
+  warm_gold: "#FF9F1C"        # Light orange, on black
+  scaffold_gray: "#A89F95"    # Gray, readable on black
+  background_light: "#FFFFFF" # White
+  background_card: "#FAF4EA"  # Sand
+  background_dark: "#1C1917"  # Black
+  text: "#1C1917"
+  text_accent: "#B45309"      # Small orange text on white
+  background: "#FFFFFF"
+  background_alt: "#FAF4EA"
+  rule: "#D6CEC4"
+  separator: "#EFE4D3"
+  table_header_bg: "#D97706"
+  table_header_text: "#1C1917"
+  table_footer_bg: "#FAF4EA"
+  warning: "#B45309"
+  text_dark: "#1C1917"
+  text_light: "#FFFFFF"
+  text_muted: "#5C534B"
+  success: "#16A34A"
+  error: "#DC2626"
+  info: "#2563EB"
+
+fonts:
+  heading: "SpaceGrotesk-Bold"
+  subheading: "SpaceGrotesk-Medium"
+  body: "Inter-Regular"
+  body_medium: "Inter-Medium"
+  body_bold: "Inter-SemiBold"
+  mono: "JetBrainsMono-Regular"
+
+font_files:
+  SpaceGrotesk-Bold: "fonts/SpaceGrotesk-Bold.ttf"
+  SpaceGrotesk-Medium: "fonts/SpaceGrotesk-Medium.ttf"
+  Inter-Regular: "fonts/Inter-Regular.ttf"
+  Inter-Medium: "fonts/Inter-Medium.ttf"
+  Inter-SemiBold: "fonts/Inter-SemiBold.ttf"
+  JetBrainsMono-Regular: "fonts/JetBrainsMono-Regular.ttf"
+
+margins:
+  top_mm: 20
+  bottom_mm: 20
+  left_mm: 20
+  right_mm: 20
+
+gradient:
+  accent_strip: ["#F08C0A", "#FF9F1C", "#D97706"]

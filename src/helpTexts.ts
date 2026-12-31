@@ -1,5 +1,5 @@
 // The help in Settings: what the keys do, and what a user should know before relying on the app.
-type Help = { shortcuts: [keys: string, what: string][]; notes: string[]; drafts: string };
+type Help = { shortcuts: [keys: string, what: string][]; notes: string[]; drafts: string; /** Only in the desktop app. */ houseStyle: string };
 export const helpTexts: Record<'en' | 'nl', Help> = {
   nl: {
     shortcuts: [
@@ -22,6 +22,7 @@ export const helpTexts: Record<'en' | 'nl', Help> = {
       'Voor PDF’s en meten op schaal is er Open PDF Studio.',
     ],
     drafts: 'Elk tabblad heeft een concept op dit apparaat. Wis je de browsergegevens, dan is dat weg: sla je werk op als bestand.',
+    houseStyle: 'Huisstijl rechtsonder: kies de map met de brand.yaml van je bedrijf. Zijn kleuren staan dan bij Kleuren, en Logo invoegen zet het logo als los object in de tekening.',
   },
   en: {
     shortcuts: [
@@ -44,5 +45,6 @@ export const helpTexts: Record<'en' | 'nl', Help> = {
       'For PDFs and measuring to scale there is Open PDF Studio.',
     ],
     drafts: 'Every tab has a draft on this device. Clearing the browser data removes it: save your work to a file.',
+    houseStyle: 'House style, bottom right: choose the folder with the brand.yaml of your company. Its colors then appear under Colors, and Insert logo puts the logo in the drawing as an object of its own.',
   },
 };

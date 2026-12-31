@@ -1,0 +1,21 @@
+# A company house style as a folder with brand.yaml (the format of OpenAEC Reports), for the tests of
+# src-tauri/src/huisstijl.rs. Two things are wrong on purpose: the colour `text` is no #RRGGBB and the font file of
+# Lato-Bold is missing, so the summary has warnings.
+brand:
+  name: "Voorbeeldbouw B.V."
+  tagline: "Degelijk gebouwd"
+
+colors:
+  primary: "#1f6f43"
+  secondary: "#1C1917"
+  accent: "#F08C0A"
+  text: "donkergrijs"
+
+fonts:
+  heading: "Lato-Bold"
+
+font_files:
+  Lato-Bold: "fonts/Lato-Bold.ttf"
+
+logos:
+  main: "logos/main.png"

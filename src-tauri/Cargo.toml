@@ -20,3 +20,9 @@ tauri-plugin-fs = "2"
 tauri-plugin-store = "2"
 # Saving an .ifcx without losing what someone else put in it (openaec/taken-over.json says where it comes from).
 openaec-file = { path = "../openaec/crates/openaec-file" }
+# The house style of the company, shared by every OpenAEC tool (openaec/taken-over.json says where it comes from).
+openaec-huisstijl = { path = "../openaec/crates/openaec-huisstijl" }
+base64 = "0.22"
+
+[dev-dependencies]
+serde_json = "1"

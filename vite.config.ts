@@ -22,8 +22,8 @@ export default defineConfig(({ mode }) => {
     define: { __OPENAEC_PLATFORM__: JSON.stringify(platform) },
     build: platform ? { outDir: 'dist-platform', emptyOutDir: true } : {},
     clearScreen: false,
-    // src-tauri holds the Rust build (target/). Watching it makes Vite crash on Windows while cargo writes locked DLLs (EBUSY).
-    server: { host: '127.0.0.1', port: 3020, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
+    // src-tauri and tests/saver hold Rust builds (target/). Watching them makes Vite crash on Windows while cargo writes locked DLLs (EBUSY).
+    server: { host: '127.0.0.1', port: 3020, strictPort: true, watch: { ignored: ['**/src-tauri/**', '**/target/**'] } },
     // Only src/image.worker.ts imports ImageMagick, and Vite finds a worker's imports when the worker first loads.
     // Without a cached optimization it would then bundle the package and reload the page, dropping the file being opened.
     optimizeDeps: { include: ['@imagemagick/magick-wasm'] },

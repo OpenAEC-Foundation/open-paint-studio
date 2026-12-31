@@ -32,6 +32,11 @@
     "category": "GraphicsAndDesign",
     "shortDescription": "Drawing tools in the OpenAEC style",
     "copyright": "OpenAEC contributors. Brand assets: OpenAEC Foundation, CC BY-SA 4.0.",
+    "resources": {
+      "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
+      "../openaec/LICENSE-LGPL-3.0": "licenses/LICENSE-LGPL-3.0",
+      "../openaec/LICENSE-GPL-3.0": "licenses/LICENSE-GPL-3.0"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

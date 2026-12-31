@@ -25,6 +25,10 @@ jobs:
         run: pnpm check:blueprint
       - run: pnpm build
       - run: pnpm test
+      # The copied crate has no Cargo.lock of its own (it would be replaced on the next take-over), so this resolves the
+      # newest matching versions; the app itself builds with src-tauri/Cargo.lock.
+      - name: Test the house style crate (the Rust that comes with the runner)
+        run: cargo test --manifest-path openaec/crates/openaec-huisstijl/Cargo.toml
       - name: Use the runner-provided Chrome browser
         run: google-chrome --version
       - run: PAINT_TEST_PRODUCTION=1 PAINT_TEST_BROWSER_CHANNEL=chrome pnpm test:ui

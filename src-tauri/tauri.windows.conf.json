@@ -1,8 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "resources": [
-      "WebView2Loader.dll"
-    ]
+    "resources": {
+      "WebView2Loader.dll": "WebView2Loader.dll",
+      "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
+      "../openaec/LICENSE-LGPL-3.0": "licenses/LICENSE-LGPL-3.0",
+      "../openaec/LICENSE-GPL-3.0": "licenses/LICENSE-GPL-3.0"
+    }
   }
 }
