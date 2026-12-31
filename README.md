@@ -64,6 +64,10 @@ After building, the services also run with `node dist-services/services/api.js` 
 
 See [API](docs/API.md), [MCP](docs/MCP.md), and [builds and signing](docs/RELEASING.md).
 
+## API service
+
+The same image tools also run as a service for apps, scripts and AI agents of a SuperCloud environment: REST and MCP over HTTP with a key, in a container image per release (`ghcr.io/openaec-foundation/open-paint-studio-api`). The service only returns a result; it stores nothing. See [cloud API](docs/cloud-api.md).
+
 ## SuperCloud workplace
 
 `pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image. `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
