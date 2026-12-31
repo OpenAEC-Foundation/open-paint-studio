@@ -331,6 +331,11 @@ const sources = new Map<string, { kind: string; text: string }>();
 let origin = '';
 /** Set by the session of paint-cli (src-tauri/src/headless.rs) right before a write and an open: see run. */
 let forFile = false, opening: string | undefined;
+/** Puts back what was told for the next write and open as it is now: for when module.ts has to try once more. */
+export function told(): () => void {
+  const was = { forFile, opening };
+  return () => { ({ forFile, opening } = was); };
+}
 
 /** What the host has: a renderer and the rest of the context. Without one, what needs pixels says it needs the app. */
 export function provide(context: Partial<Context>): void {

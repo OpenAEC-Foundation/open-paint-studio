@@ -33,6 +33,8 @@ function picture(width: number, height: number, sheer = false) {
   ctx.fillStyle = '#dc2626'; ctx.fillRect(0, 0, width / 2, sheer ? height / 2 : height); ctx.fillStyle = '#1d4ed8'; ctx.fillRect(width / 2, 0, width / 2, sheer ? height / 2 : height);
   return canvas;
 }
+/** The picture of the whole in the text of an .ifcx, if it has one. */
+const wholePicture = (text: string): string | undefined => (JSON.parse(text) as { data: { attributes?: Record<string, { uri?: string }> }[] }).data.find(node => node.attributes?.['openaec::paint::rasterImage'])?.attributes!['openaec::paint::rasterImage'].uri;
 const url = (bytes: Uint8Array) => `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
 const chunk = (type: string, data: Uint8Array) => { const out = Buffer.alloc(12 + data.length); out.writeUInt32BE(data.length); out.write(type, 4, 'latin1'); out.set(data, 8); out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length); return out; };
 function png(width: number, height: number, raw: Uint8Array) {
@@ -159,9 +161,8 @@ test('the program without a window: only what needs pixels or the width of text 
   assert.equal(vm.runInContext('typeof window + typeof document + typeof process + typeof Buffer + typeof ImageData', engine), 'undefined'.repeat(5));
   assert.equal(call('separate'), '[]');
   call('create');
-  // What the session asks of every new drawing: its file, with a picture that is white.
-  const [, start] = /"(data:image\/png;base64,[^"]+)"/.exec(call('write', 'ifcx'))!, sheet = createCanvas(1200, 800), paper = sheet.getContext('2d');
-  paper.drawImage(await loadImage(Buffer.from(start.split(',')[1], 'base64')), 0, 0); assert.ok(paper.getImageData(0, 0, 1200, 800).data.every(value => value === 255));
+  // What the session asks after every step, for undo: the text of the drawing, without a picture of the whole.
+  assert.equal(wholePicture(call('write', 'ifcx')), undefined);
   run('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 20, y: 20 }, to: { x: 200, y: 150 }, color: '#2563eb', size: 6 }, { kind: 'text', at: { x: 30, y: 200 }, text: 'Größe ≥ 3', size: 40, bold: true }] });
   run('image.rotate', { direction: 'right' }); run('image.rotate', { direction: 'left' }); run('document.inspect'); run('document.preview');
   assert.equal(compiled(), 0);
@@ -173,6 +174,28 @@ test('the program without a window: only what needs pixels or the width of text 
   const { image } = run('document.preview', { format: 'png', size: 150 }), canvas = createCanvas(150, 150), ctx = canvas.getContext('2d');
   ctx.drawImage(await loadImage(Buffer.from(image.split(',')[1], 'base64')), 0, 0);
   near([...ctx.getImageData(50, 50, 1, 1).data], [35, 217, 217, 255], 2);
-  assert.match(call('write', 'ifcx'), /data:image\/png;base64/);
+  assert.equal(wholePicture(call('write', 'ifcx')), undefined);
+  // A write for a file (canvas.forFile, from paint-cli when it saves) has the picture; the next step has none again.
+  run('canvas.forFile');
+  assert.match(wholePicture(call('write', 'ifcx')) ?? '', /^data:image\/png;base64,/);
+  assert.equal(wholePicture(call('write', 'ifcx')), undefined);
+  // A new drawing: its picture is white, and needs no CanvasKit (empty.ts).
+  call('create');
+  run('canvas.forFile');
+  const [, start] = /"(data:image\/png;base64,[^"]+)"/.exec(call('write', 'ifcx'))!, sheet = createCanvas(1200, 800), paper = sheet.getContext('2d');
+  paper.drawImage(await loadImage(Buffer.from(start.split(',')[1], 'base64')), 0, 0); assert.ok(paper.getImageData(0, 0, 1200, 800).data.every(value => value === 255));
   assert.equal(compiled(), 1); assert.deepEqual(logged, []);
+});
+
+test('the program without a window: a save of a drawing with text, and an image opened by name, before CanvasKit started', async () => {
+  const { engine, call, run } = bareEngine(programBundle(), { before: 'globalThis.compiled = 0; WebAssembly.Module = new Proxy(WebAssembly.Module, { construct(target, args) { compiled++; return new target(...args); } });' });
+  call('create');
+  run('draw.shapes', { shapes: [{ kind: 'text', at: { x: 30, y: 200 }, text: 'Größe ≥ 3', size: 40, bold: true }] });
+  assert.equal(vm.runInContext('compiled', engine), 0);
+  run('canvas.forFile');
+  assert.match(wholePicture(call('write', 'ifcx')) ?? '', /^data:image\/png;base64,/, 'the first save has its picture');
+  const other = bareEngine(programBundle());
+  other.run('canvas.opening', { name: 'Gevel noord' });
+  other.call('open', `data:;base64,${picture(40, 20).toBuffer('image/png').toString('base64')}`, 'png');
+  assert.equal(other.run('document.inspect').name, 'Gevel noord');
 });

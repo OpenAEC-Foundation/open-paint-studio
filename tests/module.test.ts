@@ -13,7 +13,7 @@ import { encodeRasterIfcx, ifcxbBytes, places, readIfcxText, textOfIfcx } from '
 import { projectText } from '../src/project.js';
 import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
-import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, write, type Context, type ExportFormat } from '../src/module/commands.js';
+import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, told, write, type Context, type ExportFormat } from '../src/module/commands.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
@@ -662,4 +662,17 @@ test('canvas.opening: an image that is opened is named after its file; it counts
     assert.equal(currentDocument().name, 'Untitled');
     assert.ok(!commands.some(command => command.id === 'canvas.opening' || command.id === 'canvas.forFile'));
   } finally { provide({ decode: undefined }); }
+});
+
+test('told: what paint-cli said for the next write counts again when module.ts tries once more', async () => {
+  provide({ render });
+  try {
+    create();
+    await runInFront('canvas.forFile', {});
+    const again = told();
+    assert.notEqual(readIfcxText(await write('ifcx')).uri, undefined); // the first try, which used it up
+    again();
+    assert.notEqual(readIfcxText(await write('ifcx')).uri, undefined);
+    assert.equal(readIfcxText(await write('ifcx')).uri, undefined);
+  } finally { provide({ render: undefined }); }
 });

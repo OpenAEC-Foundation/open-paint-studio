@@ -4,6 +4,7 @@ use openaec_command::{Folders, Front, Host, Undone};
 use openaec_paint_studio_lib::tool::{commands, APP};
 use openaec_session::{file, Module, Session, IFCX};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -32,7 +33,9 @@ pub fn session(module: Box<dyn Module>, folders: Folders, file: Option<&str>) ->
     let module = Box::new(Paint { module, asked: asked.clone() });
     let session = Session::new(APP, commands(), module, folders, file);
     asked.lock().map_err(|e| e.to_string())?.clear();
-    Ok(Box::new(Headless { session: session?, asked }))
+    let session = session?;
+    let as_opened = session.front().path.into_iter().collect();
+    Ok(Box::new(Headless { session, asked, as_opened }))
 }
 
 /// What the session of paint-cli tells the module, besides the commands of the kit. Each is for one command, and gone after it.
@@ -138,6 +141,10 @@ fn as_in(ours: &str, path: &Path) -> Result<String, String> {
 struct Headless {
     session: Session,
     asked: Asked,
+    /// The files whose drawing the session compares with what the module wrote when it opened them, or saved them without a
+    /// new picture: saving one of them unchanged writes that same text again, so not one byte of the file changes. After a
+    /// save with a picture the session compares with that one, so the next save has the picture too.
+    as_opened: HashSet<PathBuf>,
 }
 
 impl Headless {
@@ -151,6 +158,11 @@ impl Host for Headless {
     fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         let canvas: Map<String, Value> = params.as_object().into_iter().flatten().filter(|(name, _)| *name != "discard").map(|(name, value)| (name.clone(), value.clone())).collect();
         let saving = matches!(id, "file.save" | "file.saveAs");
+        // A file gets a new picture when something changed, or when it is another file. Saved unchanged, the drawing is
+        // written as it was opened: with the picture of the file, or, when it had none, still without one.
+        let front = self.session.front();
+        let other = params["path"].as_str().is_some_and(|path| front.path.as_ref().is_none_or(|own| !file::same(Path::new(path), own)));
+        let picture = if front.unsaved || other || !front.path.as_ref().is_some_and(|own| self.as_opened.contains(own)) { Picture::File } else { Picture::Step };
         self.tell(|told| {
             if id == "file.new" && !canvas.is_empty() {
                 told.canvas = Some(Value::Object(canvas));
@@ -159,16 +171,23 @@ impl Host for Headless {
                 told.name = params["path"].as_str().and_then(name);
             }
             if saving {
-                told.picture = Picture::File;
+                told.picture = picture.clone();
             }
         })?;
         let mut done = self.session.execute(id, params);
         // Someone else drew in the file too: then only the picture of the whole is in the way (see Picture::AsIn).
         let path = self.session.front().path;
-        if let (true, Err(why), Some(path)) = (saving, &done, path) {
+        if let (true, Err(why), Some(path)) = (saving, &done, path.clone()) {
             if why.ends_with(CLASH) {
                 self.tell(|told| told.picture = Picture::AsIn(path))?;
                 done = self.session.execute(id, params);
+            }
+        }
+        if let (Ok(_), Some(path)) = (&done, path) {
+            if id == "file.open" || saving && picture == Picture::Step {
+                self.as_opened.insert(path);
+            } else if saving {
+                self.as_opened.remove(&path);
             }
         }
         // What was asked is for this command only, also when the session did not get to it, such as with unsaved work.
@@ -198,6 +217,8 @@ impl Host for Headless {
             self.session.save_all();
         }
         _ = self.tell(Told::clear);
+        // Which ones it saved, it does not say: from now on they all get the picture.
+        self.as_opened.clear();
     }
 
     fn allow(&mut self, folders: Folders) {
@@ -433,6 +454,51 @@ mod tests {
         // Only that open: going back to the other drawing has no name.
         host.execute("document.select", &json!({ "index": 0 })).unwrap();
         assert_eq!(inspect(&mut host)["name"], "Untitled");
+        _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn saved_unchanged_a_file_keeps_every_byte_also_one_without_a_picture() {
+        let (mut host, renders) = counting();
+        let folder = folder("unchanged");
+        let path = folder.join("shared.ifcx");
+        // As shared.ifcx of check_tool.py: a file without a picture of the whole, in a layout of someone else.
+        let text = "{\n  \"header\": { \"id\": \"fake\", \"ifcxVersion\": \"ifcx_alpha\" },\n  \"imports\": [], \"schemas\": {},\n  \"data\": [{ \"path\": \"drawing\", \"attributes\": { \"fake::drawing\": { \"name\": \"Gedeeld\", \"objects\": 0 } } }]\n}\n";
+        std::fs::write(&path, text).unwrap();
+        let at = json!({ "path": path });
+        host.execute("file.open", &at).unwrap();
+        host.execute("file.save", &json!({})).unwrap();
+        host.execute("file.save", &at).unwrap();
+        assert_eq!((std::fs::read_to_string(&path).unwrap().as_str(), *renders.lock().unwrap()), (text, 0));
+        // Changed and saved twice: the second save keeps the picture the first one made.
+        host.execute("draw.shapes", &json!({ "shapes": [] })).unwrap();
+        host.execute("file.save", &json!({})).unwrap();
+        host.execute("file.save", &json!({})).unwrap();
+        assert_eq!(picture(&path), json!("picture of 1 objects"));
+        // Back to what was opened, and saved: the file is that drawing again, with the picture of it.
+        host.execute("edit.undo", &json!({})).unwrap();
+        host.execute("file.save", &json!({})).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["data"][0]["attributes"]["fake::drawing"]["objects"], 0);
+        assert_eq!(picture(&path), json!("picture of 0 objects"));
+        _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn edited_saved_and_taken_back_to_the_opened_drawing_the_file_gets_its_own_picture_again() {
+        let (mut host, _) = counting();
+        let folder = folder("back");
+        let path = folder.join("plan.ifcx");
+        let at = json!({ "path": path });
+        host.execute("draw.shapes", &json!({ "shapes": [] })).unwrap();
+        host.execute("file.saveAs", &at).unwrap();
+        host.execute("file.open", &at).unwrap();
+        host.execute("draw.shapes", &json!({ "shapes": [] })).unwrap();
+        host.execute("file.save", &json!({})).unwrap();
+        assert_eq!(picture(&path), json!("picture of 2 objects"));
+        host.execute("edit.undo", &json!({})).unwrap();
+        host.execute("file.save", &json!({})).unwrap();
+        assert_eq!(picture(&path), json!("picture of 1 objects"));
         _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -40,8 +40,11 @@ measureTextWith(op => {
 });
 async function withWidths<T>(run: () => Promise<T>): Promise<T> {
   asked = false;
+  // What paint-cli said for this write or open (canvas.forFile, canvas.opening) is used up by the first try: it counts again.
+  const again = commands.told();
   try { return await run(); } catch (error) { if (!asked) throw error; }
   await renderer();
+  again();
   return run();
 }
 export const open = (text: string, kind: string) => withWidths(() => commands.open(text, kind));
