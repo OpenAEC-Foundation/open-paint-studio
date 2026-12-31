@@ -19,7 +19,9 @@ It covers two separate builds of the same source:
 
 ## Who we are
 
-**TODO(maintainer): publisher and privacy contact**
+Open Paint Studio is published by the OpenAEC Foundation as open-source software
+(MIT licence). The OpenAEC SuperCloud is operated separately by OpenAEC Studio BV;
+see [The SuperCloud workplace](#the-supercloud-workplace).
 
 ## The desktop app
 
@@ -191,4 +193,9 @@ about data in a SuperCloud environment go to the customer that owns it.
 
 ## Contact
 
-**TODO(maintainer): publisher and privacy contact**
+Questions about this policy or about your data: email
+<openaecfoundation@gmail.com> with the subject "Paint Studio privacy", or open an
+issue on this repository. For data in a SuperCloud environment, contact your
+employer or OpenAEC Studio BV as described in its data processing agreement.
+You can also file a complaint with the Dutch Data Protection Authority
+(Autoriteit Persoonsgegevens).
