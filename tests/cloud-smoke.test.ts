@@ -59,7 +59,7 @@ test('cloud API: a tool that takes too long is stopped with a 504, and its slot 
     let started = Date.now();
     const slow = await post('/v1/tools/paint_omzetten', { formaat: 'png', tekening: heavy });
     assert.equal(slow.status, 504);
-    assert.equal((await slow.json() as { error_code: string }).error_code, 'TIJD_VERSTREKEN');
+    assert.equal((await slow.json() as { error_code: string }).error_code, 'TIJDSLIMIET');
     // In the request's own thread the answer would wait for the whole drawing.
     assert.ok(Date.now() - started < 6000, `504 after ${Date.now() - started} ms`);
 

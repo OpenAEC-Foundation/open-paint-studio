@@ -68,7 +68,7 @@ function errorBody(error: unknown, requestId: string) {
 }
 
 function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
-  const tooLarge = () => new ApiError(413, 'TE_GROOT_VERZOEK', `Het verzoek is groter dan ${limit} bytes.`);
+  const tooLarge = () => new ApiError(413, 'LICHAAM_TE_GROOT', `Het verzoek is groter dan ${limit} bytes.`);
   return new Promise((resolveBody, reject) => {
     // Answer without reading: Node discards the rest of the body after the answer, so the connection stays usable.
     if (Number(request.headers['content-length']) > limit) { request.resume(); return reject(tooLarge()); }
@@ -80,7 +80,7 @@ function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
       request.off('data', onData); chunks.length = 0; request.resume(); reject(tooLarge());
     };
     request.on('data', onData);
-    request.once('error', () => reject(new ApiError(400, 'ONVOLLEDIGE_BODY', 'De body van het verzoek kwam niet volledig aan.')));
+    request.once('error', () => reject(new ApiError(400, 'LICHAAM_ONLEESBAAR', 'De body van het verzoek kwam niet volledig aan.')));
     request.once('end', () => resolveBody(Buffer.concat(chunks)));
   });
 }
@@ -103,7 +103,7 @@ const workerUrl = new URL(import.meta.url.endsWith('.ts') ? './cloud-worker.ts' 
 // The JavaScript heap of one call. Two of them and the service stay below 1 GB; canvas pixels are native memory
 // outside this cap, bounded by the 8-megapixel limit of the tools.
 const WORKER_LIMITS = { maxOldGenerationSizeMb: 320 };
-const timedOut = () => new ApiError(504, 'TIJD_VERSTREKEN', 'De bewerking duurde te lang.');
+const timedOut = () => new ApiError(504, 'TIJDSLIMIET', 'De bewerking duurde te lang.');
 const internal = () => new ApiError(500, 'INTERNE_FOUT', 'De dienst kon het verzoek niet verwerken.');
 
 /**
@@ -129,7 +129,7 @@ class ToolRun {
 
   private start(name: string, args: unknown) {
     if (this.stopped) return Promise.reject(timedOut());
-    if (!cloudToolNames.includes(name)) return Promise.reject(new ApiError(404, 'ONBEKENDE_TOOL', 'Deze bewerking bestaat niet.'));
+    if (!cloudToolNames.includes(name)) return Promise.reject(new ApiError(404, 'TOOL_ONBEKEND', 'Deze bewerking bestaat niet.'));
     return new Promise<CloudToolResult>((resolveCall, reject) => {
       let worker: Worker;
       // Copying the input to the worker fails only for input that is nested too deeply.
@@ -240,21 +240,21 @@ export function createCloudApi({ keyDigests = configuredKeyDigests(), maxConcurr
     try {
       if (path === '/v1/health' || path === '/v1/openapi.json') {
         if (request.method !== 'GET') throw allow('GET');
-        return reply(200, path === '/v1/health' ? { status: 'ok', naam: 'open-paint-studio', versie: packageVersion } : apiDescription);
+        return reply(200, path === '/v1/health' ? { status: 'ok', name: 'open-paint-studio', version: packageVersion, naam: 'open-paint-studio', versie: packageVersion } : apiDescription);
       }
-      if (!authorized(request.headers.authorization, digests)) throw new ApiError(401, 'GEEN_TOEGANG', 'Een geldige sleutel is nodig.');
-      if (request.headers.origin !== undefined) throw new ApiError(403, 'ORIGIN_NIET_TOEGESTAAN', 'Aanroepen vanuit een browser zijn niet toegestaan.');
+      if (!authorized(request.headers.authorization, digests)) throw new ApiError(401, 'TOEGANG_GEWEIGERD', 'Een geldige sleutel is nodig.');
+      if (request.headers.origin !== undefined) throw new ApiError(403, 'HERKOMST_GEWEIGERD', 'Aanroepen vanuit een browser zijn niet toegestaan.');
       const tool = /^\/v1\/tools\/([^/]+)$/.exec(path)?.[1];
       if (path === '/v1/tools') {
         if (request.method !== 'GET') throw allow('GET');
         return reply(200, { tools: cloudToolDefinitions });
       }
-      if (tool === undefined && path !== '/mcp') throw new ApiError(404, 'ONBEKENDE_ROUTE', 'Deze route bestaat niet.');
+      if (tool === undefined && path !== '/mcp') throw new ApiError(404, 'ROUTE_ONBEKEND', 'Deze route bestaat niet.');
       if (request.method !== 'POST') throw allow('POST');
-      if (tool !== undefined && !cloudToolNames.includes(tool)) throw new ApiError(404, 'ONBEKENDE_TOOL', 'Deze bewerking bestaat niet.');
+      if (tool !== undefined && !cloudToolNames.includes(tool)) throw new ApiError(404, 'TOOL_ONBEKEND', 'Deze bewerking bestaat niet.');
       if ((request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') throw new ApiError(415, 'GEEN_JSON', 'De body moet application/json zijn.');
       // Refuse before reading the body, so waiting requests take no memory.
-      if (inFlight >= maxConcurrent) { response.setHeader('Retry-After', '1'); throw new ApiError(503, 'BEZET', 'Alle plaatsen voor bewerkingen zijn bezet.'); }
+      if (inFlight >= maxConcurrent) { response.setHeader('Retry-After', '1'); throw new ApiError(503, 'DIENST_BEZET', 'Alle plaatsen voor bewerkingen zijn bezet.'); }
       inFlight++;
       const run = new ToolRun();
       runs.add(run);

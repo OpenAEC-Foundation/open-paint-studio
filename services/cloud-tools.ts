@@ -8,10 +8,11 @@
 import { createHash } from 'node:crypto';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { z } from 'zod';
-import { documentSchema, newDocument, type PaintDocument } from '../shared/document.js';
+import { documentSchema, embeddedImage, newDocument, type PaintDocument } from '../shared/document.js';
 import { documentSvg } from '../shared/svg.js';
 import { fixFills, type Render, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, siteAppReadOnlyTools, siteAppToolDefinitions, type PaintHost, type SiteAppToolName } from '../src/siteAppTools.js';
+import { checkPng } from './png.js';
 import { renderCanvas, renderPng } from './renderer.js';
 
 /** A refusal with its HTTP status; `melding` is the message, `remedie` what the caller can do. */
@@ -45,10 +46,13 @@ const outputNote = ' Het antwoord bevat de nieuwe `tekening`, of bij een afbeeld
 
 export interface CloudToolDefinition { name: string; description: string; inputSchema: Record<string, unknown> }
 
-/** A tool's own arguments plus exactly one of `tekening` and `afbeelding`. */
+/**
+ * A tool's own arguments plus `tekening` and `afbeelding`. Exactly one of the two is checked when the tool runs (422
+ * TEKENING_OF_AFBEELDING): the schema has no top-level oneOf, which the Claude API refuses in a tool schema.
+ */
 function withSource(schema: Record<string, unknown>): Record<string, unknown> {
   const properties = { ...(schema.properties as Record<string, unknown> | undefined), tekening: drawingJsonSchema, afbeelding: imageJsonSchema };
-  return { ...schema, type: 'object', properties, additionalProperties: false, oneOf: [{ required: ['tekening'] }, { required: ['afbeelding'] }] };
+  return { ...schema, type: 'object', properties, additionalProperties: false };
 }
 
 export const cloudToolDefinitions: CloudToolDefinition[] = [
@@ -115,7 +119,7 @@ function toolError(error: unknown): ApiError {
   if (error instanceof ApiError) return error;
   const message = error instanceof Error ? error.message : '';
   const coded = /^([a-z_]+)(?::\s*([\s\S]*))?$/.exec(message);
-  if (coded && coded[1] === 'onbekende_tool') return new ApiError(404, 'ONBEKENDE_TOOL', 'Deze bewerking bestaat niet.');
+  if (coded && coded[1] === 'onbekende_tool') return new ApiError(404, 'TOOL_ONBEKEND', 'Deze bewerking bestaat niet.');
   if (coded) return new ApiError(422, coded[1].toUpperCase(), coded[2] || 'De bewerking weigert deze invoer.', remedies[coded[1]]);
   // The tools depend on their input alone. Their own text stays inside: it can hold input or code locations.
   return new ApiError(422, 'VERWERKING_MISLUKT', 'Deze invoer kan niet worden verwerkt; een deel ervan heeft een onverwachte vorm.',
@@ -147,9 +151,9 @@ async function imageDocument(input: unknown): Promise<PaintDocument> {
   const notPng = () => new ApiError(422, 'GEEN_PNG', 'afbeelding.data is geen PNG-bestand in base64.', 'Stuur een PNG als base64 (zonder "data:"-voorvoegsel).');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw notPng();
   const bytes = Buffer.from(data, 'base64');
-  if (bytes.length < 24 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw notPng();
-  const original = { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
-  if (original.width < 1 || original.height < 1) throw notPng();
+  // loadImage ends the whole process on a PNG that is cut off: every chunk is checked first.
+  const original = checkPng(bytes);
+  if ('problem' in original) throw notPng();
   if (original.width * original.height > MAX_SOURCE_PIXELS) throw new ApiError(422, 'TE_GROOT', 'De afbeelding is groter dan 64 megapixel.', 'Stuur een kleinere afbeelding.');
   let image;
   try { image = await loadImage(bytes); } catch { throw notPng(); }
@@ -162,12 +166,35 @@ async function imageDocument(input: unknown): Promise<PaintDocument> {
     operations: [{ type: 'image', data: `data:image/png;base64,${canvas.toBuffer('image/png').toString('base64')}`, sourceSize: { width, height } }] });
 }
 
+/** The images in a drawing (image layers and fixed fills) must be complete PNGs, for the same reason as above. */
+function checkLayers(doc: PaintDocument) {
+  doc.operations.forEach((op, i) => {
+    const image = embeddedImage(op, doc);
+    if (!image) return;
+    const png = checkPng(Buffer.from(image.data.slice('data:image/png;base64,'.length), 'base64'));
+    if ('problem' in png) {
+      throw new ApiError(422, 'GEEN_PNG', `tekening.operations.${i}.${op.type === 'image' ? 'data' : 'region.data'} is geen volledig PNG-bestand (${png.problem}).`,
+        'Sla de tekening opnieuw op in Open Paint Studio, of laat deze laag weg.');
+    }
+  });
+}
+
+/**
+ * What a changing tool says about the new drawing (naam, breedte, hoogte, achtergrond, vectorenBewaren, lagen), without
+ * the state of an editor (gereedschap, kanOngedaanMaken, kanOpnieuw, bestand): the service has no editor.
+ */
+function drawingSummary(resultaat: unknown) {
+  if (!isObject(resultaat)) return resultaat;
+  const { gereedschap: _tool, kanOngedaanMaken: _undo, kanOpnieuw: _redo, bestand: _file, ...summary } = resultaat;
+  return summary;
+}
+
 /**
  * Runs one tool on the drawing or image in `input`. Refusals are ApiErrors: 404 for an unknown tool, 422 for input
  * that is incomplete or that the tool refuses (`error_code` is the app's code in capitals, such as TE_GROOT).
  */
 export async function runCloudTool(name: string, input: unknown): Promise<CloudToolResult> {
-  if (!cloudToolNames.includes(name)) throw new ApiError(404, 'ONBEKENDE_TOOL', 'Deze bewerking bestaat niet.');
+  if (!cloudToolNames.includes(name)) throw new ApiError(404, 'TOOL_ONBEKEND', 'Deze bewerking bestaat niet.');
   if (!isObject(input)) throw new ApiError(422, 'ONGELDIGE_INVOER', 'De invoer moet een JSON-object zijn.', 'Stuur de argumenten als één JSON-object.');
   const { tekening, afbeelding, ...args } = input;
   if ((tekening === undefined) === (afbeelding === undefined)) {
@@ -180,6 +207,7 @@ export async function runCloudTool(name: string, input: unknown): Promise<CloudT
     const parsed = documentSchema.safeParse(tekening);
     if (!parsed.success) throw invalid('ONGELDIGE_TEKENING', parsed.error, 'tekening');
     start = parsed.data;
+    checkLayers(start);
   } else start = await imageDocument(afbeelding);
 
   try {
@@ -194,8 +222,8 @@ export async function runCloudTool(name: string, input: unknown): Promise<CloudT
     const { host, current } = cloudHost(start);
     const resultaat = await createSiteAppTools(host).run(name, args);
     if (siteAppReadOnlyTools.includes(name as SiteAppToolName)) return { resultaat };
-    const doc = current();
-    return tekening !== undefined ? { resultaat, tekening: doc } : { resultaat, afbeelding: fileOf('png', await renderPng(doc), doc.name) };
+    const doc = current(), summary = drawingSummary(resultaat);
+    return tekening !== undefined ? { resultaat: summary, tekening: doc } : { resultaat: summary, afbeelding: fileOf('png', await renderPng(doc), doc.name) };
   } catch (error) {
     throw toolError(error);
   }
@@ -215,7 +243,7 @@ const fileSchema = {
 };
 const resultSchema = {
   type: 'object', required: ['resultaat'], properties: {
-    resultaat: { description: 'Wat de bewerking in de app teruggeeft.' },
+    resultaat: { description: 'Wat de bewerking in de app teruggeeft; bij een bewerking die iets wijzigt zonder de stand van de editor: naam, breedte, hoogte, achtergrond, vectorenBewaren en lagen.' },
     tekening: { type: 'object', description: 'De nieuwe tekening, als de invoer een tekening was en de bewerking iets wijzigt.' },
     afbeelding: { $ref: '#/components/schemas/Bestand', description: 'De nieuwe afbeelding (PNG), als de invoer een afbeelding was en de bewerking iets wijzigt.' },
     bestand: { $ref: '#/components/schemas/Bestand', description: 'paint_omzetten: het bestand.' },

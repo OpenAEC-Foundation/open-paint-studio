@@ -17,16 +17,16 @@ import { configuredKeyDigests, createCloudApi, type CloudApiOptions } from '../s
 
 /** Every error code the tests expect, in one place: a rename in the service is a change here only. */
 const codes = {
-  noAccess: 'GEEN_TOEGANG',
-  origin: 'ORIGIN_NIET_TOEGESTAAN',
-  unknownRoute: 'ONBEKENDE_ROUTE',
-  unknownTool: 'ONBEKENDE_TOOL',
+  noAccess: 'TOEGANG_GEWEIGERD',
+  origin: 'HERKOMST_GEWEIGERD',
+  unknownRoute: 'ROUTE_ONBEKEND',
+  unknownTool: 'TOOL_ONBEKEND',
   method: 'METHODE_NIET_TOEGESTAAN',
   notJson: 'GEEN_JSON',
   badJson: 'ONGELDIGE_JSON',
-  tooLarge: 'TE_GROOT_VERZOEK',
-  busy: 'BEZET',
-  timeout: 'TIJD_VERSTREKEN',
+  tooLarge: 'LICHAAM_TE_GROOT',
+  busy: 'DIENST_BEZET',
+  timeout: 'TIJDSLIMIET',
   invalidInput: 'ONGELDIGE_INVOER',
   drawingOrImage: 'TEKENING_OF_AFBEELDING',
   path: 'PAD_NIET_TOEGESTAAN',
@@ -102,7 +102,13 @@ function localRun(start: PaintDocument, name: string, args: Record<string, unkno
     render: async doc => await renderCanvas(doc) as unknown as RenderedCanvas,
     capture: async () => { throw new Error('not used'); },
   };
-  return createSiteAppTools(host).run(name, args).then(resultaat => ({ resultaat, tekening: current }));
+  // The service gives the summary of a changed drawing without the state of the editor.
+  const strip = (resultaat: unknown) => {
+    if (siteAppReadOnlyTools.includes(name as SiteAppToolName)) return resultaat;
+    const { gereedschap: _tool, kanOngedaanMaken: _undo, kanOpnieuw: _redo, bestand: _file, ...summary } = resultaat as Record<string, unknown>;
+    return summary;
+  };
+  return createSiteAppTools(host).run(name, args).then(resultaat => ({ resultaat: strip(resultaat), tekening: current }));
 }
 /** The document the app makes when it opens a PNG (decodeFile), at its own size: one image layer, transparent. */
 async function imageDoc(base64: string, name: string): Promise<PaintDocument> {
@@ -144,7 +150,8 @@ describe('cloud API', () => {
       assert.ok(health.headers.get('x-request-id'));
       const body = await health.json() as Record<string, unknown>;
       assert.equal(body.status, 'ok');
-      assert.equal(body.version ?? body.versie, packageVersion);
+      assert.equal(body.name, 'open-paint-studio');
+      assert.equal(body.version, packageVersion);
       const openapi = await fetch(`${base}/v1/openapi.json`);
       assert.equal(openapi.status, 200);
       assert.match(openapi.headers.get('content-type') ?? '', /^application\/json/);
@@ -242,14 +249,14 @@ describe('cloud API', () => {
     });
 
     // loadImage of @napi-rs/canvas ends the whole process (segmentation fault) on a PNG that is cut off after its header.
-    test('a PNG that is cut off is refused, as afbeelding and inside a tekening', {
-      skip: 'crashes the service process: loadImage segfaults on a truncated PNG (services/cloud-tools.ts imageDocument, services/renderer.ts renderCanvas)',
-    }, async () => {
+    test('a PNG that is cut off is refused, as afbeelding and inside a tekening', async () => {
       const truncated = Buffer.from(png(16, 16), 'base64').subarray(0, 40).toString('base64');
       await expectError(await tool('paint_schalen', { breedte: 8, hoogte: 8, afbeelding: { format: 'png', data: truncated } }), 422, codes.notPng);
       const tekening = { ...newDocument(16, 16, 'x'), operations: [{ type: 'image', data: `data:image/png;base64,${truncated}` }] };
-      const response = await tool('paint_omzetten', { formaat: 'png', tekening });
-      assert.equal(response.status, 422);
+      const { body } = await expectError(await tool('paint_omzetten', { formaat: 'png', tekening }), 422, codes.notPng);
+      assert.match(String(body.melding), /^tekening\.operations\.0\.data /);
+      // The service is still there.
+      assert.equal((await fetch(`${base}/v1/health`)).status, 200);
     });
 
     test('an invalid drawing is refused with the field in the message', async () => {
@@ -319,7 +326,9 @@ describe('cloud API', () => {
       const { tools } = await (await fetch(`${base}/v1/tools`, { headers: auth() })).json() as { tools: { name: string; description: string; inputSchema: Record<string, unknown> }[] };
       assert.deepEqual(tools.map(tool => tool.name).sort(), ['paint_bijsnijden', 'paint_lagen', 'paint_omzetten', 'paint_schalen', 'paint_tekenen']);
       for (const tool of tools) {
-        const { properties, oneOf: _oneOf, ...rest } = tool.inputSchema as { properties: Record<string, unknown>; oneOf?: unknown; [key: string]: unknown };
+        // No oneOf, anyOf or allOf at the top: the Claude API refuses those in a tool schema.
+        for (const key of ['oneOf', 'anyOf', 'allOf']) assert.equal(tool.inputSchema[key], undefined, `${tool.name} ${key}`);
+        const { properties, ...rest } = tool.inputSchema as { properties: Record<string, unknown>; [key: string]: unknown };
         const { tekening, afbeelding, ...own } = properties;
         assert.ok(tekening && afbeelding, tool.name);
         assert.equal(rest.type, 'object');
@@ -353,7 +362,10 @@ describe('cloud API', () => {
         const answer = await ok(name, { ...args, tekening: drawing() });
         assert.deepEqual(answer.resultaat, plain(expected.resultaat));
         if (siteAppReadOnlyTools.includes(name as SiteAppToolName)) assert.deepEqual(Object.keys(answer), ['resultaat']);
-        else assert.deepEqual(answer.tekening, plain(expected.tekening));
+        else {
+          assert.deepEqual(answer.tekening, plain(expected.tekening));
+          assert.deepEqual(Object.keys(answer.resultaat as object), ['naam', 'breedte', 'hoogte', 'achtergrond', 'vectorenBewaren', 'lagen']);
+        }
         assert.equal(answer.afbeelding, undefined);
       });
     }
@@ -549,12 +561,8 @@ describe('limits', () => {
     } finally { await stop(server); }
   });
 
-  // In-process, a tool that renders blocks the event loop: the second request is only read once the first is done (so
-  // no 503), and the timer of the 504 only runs after the answer has gone (so a 200). Running the tools in worker
-  // threads fixes both; these tests are for that.
-  const needsWorkers = 'needs worker threads (team/24-worker): an in-process tool run blocks the event loop, so the 503 and the 504 never happen while it renders';
-
-  test('with one place, two slow calls at the same time: one gets a 503 with Retry-After', { skip: needsWorkers }, async () => {
+  // A tool renders in its own worker thread, so the service goes on reading requests and counting the time meanwhile.
+  test('with one place, two slow calls at the same time: one gets a 503 with Retry-After', async () => {
     const { server, base } = await start({ maxConcurrent: 1 });
     try {
       const responses = await Promise.all([slowCall(base), slowCall(base)]);
@@ -566,8 +574,9 @@ describe('limits', () => {
     } finally { await stop(server); }
   });
 
-  test('a tool that renders longer than timeoutMs is a 504', { skip: needsWorkers }, async () => {
-    const { server, base } = await start({ timeoutMs: 5 });
+  test('a tool that renders longer than timeoutMs is a 504', async () => {
+    // The body is read within this time; rendering the drawing takes over a second.
+    const { server, base } = await start({ timeoutMs: 500 });
     try {
       await expectError(await slowCall(base), 504, codes.timeout);
     } finally { await stop(server); }

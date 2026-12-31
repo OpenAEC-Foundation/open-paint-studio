@@ -117,6 +117,45 @@ jobs:
           tools=$(curl -fsS -H "Authorization: Bearer $key" "$base/v1/tools")
           grep -q paint_lagen <<< "$tools" || { echo '::error::GET /v1/tools does not list paint_lagen'; exit 1; }
           expect 'POST /v1/tools/paint_lagen with {}' 422 "$(status -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d '{}' "$base/v1/tools/paint_lagen")"
+          # The tools themselves. call <tool> <json>: prints the answer, fails unless 200.
+          call() {
+            local out code
+            out=$(mktemp)
+            code=$(curl -sS -o "$out" -w '%{http_code}' -H "Authorization: Bearer $key" -H 'Content-Type: application/json' --data-binary @- "$base/v1/tools/$1" <<< "$2")
+            if [ "$code" != 200 ]; then echo "::error::POST /v1/tools/$1: expected 200, got $code: $(head -c 300 "$out")"; exit 1; fi
+            cat "$out"
+          }
+          # Text on a 200 x 80 drawing, then that drawing as a PNG: it must have dark pixels, so a font was found.
+          blank='{"format":"openaec-paint","version":1,"name":"Tekst","width":200,"height":80,"background":"#ffffff","operations":[]}'
+          drawn=$(call paint_tekenen "$(jq -nc --argjson t "$blank" '{tekening: $t, vormen: [{soort: "tekst", op: {x: 8, y: 16}, tekst: "Paint", dikte: 40}]}')")
+          expect 'paint_tekenen layers' 1 "$(jq -r '.resultaat.lagen' <<< "$drawn")"
+          converted=$(call paint_omzetten "$(jq -c '{formaat: "png", tekening: .tekening}' <<< "$drawn")")
+          expect 'paint_omzetten media type' image/png "$(jq -r '.bestand.media_type' <<< "$converted")"
+          # Counted with the canvas module of the image itself.
+          dark=$(jq -r '.bestand.data' <<< "$converted" | docker exec -i "$container" node -e '
+            const { createCanvas, loadImage } = require("@napi-rs/canvas");
+            let input = "";
+            process.stdin.on("data", part => { input += part; }).on("end", async () => {
+              const image = await loadImage(Buffer.from(input, "base64")), canvas = createCanvas(image.width, image.height), ctx = canvas.getContext("2d");
+              ctx.drawImage(image, 0, 0);
+              const { data } = ctx.getImageData(0, 0, image.width, image.height);
+              let count = 0;
+              for (let i = 0; i < data.length; i += 4) if (data[i] < 128 && data[i + 1] < 128 && data[i + 2] < 128) count++;
+              console.log(count);
+            });')
+          [ "$dark" -gt 100 ] || { echo "::error::The text was not drawn: $dark dark pixels"; exit 1; }
+          echo "paint_omzetten: $dark dark pixels of text"
+          # A tiny PNG (2 x 2) scaled to 8 x 6.
+          tiny='iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAUSURBVAiZY1RNfv2fgYGBgYkBCgAkkgJ2WKtMjQAAAABJRU5ErkJggg=='
+          scaled=$(call paint_schalen "{\"breedte\":8,\"hoogte\":6,\"afbeelding\":{\"format\":\"png\",\"data\":\"$tiny\",\"name\":\"klein.png\"}}")
+          expect 'paint_schalen media type' image/png "$(jq -r '.afbeelding.media_type' <<< "$scaled")"
+          # The PNG signature and, in IHDR, width 8 and height 6.
+          expect 'paint_schalen PNG header' 89504e470d0a1a0a0000000d494844520000000800000006 "$(jq -r '.afbeelding.data' <<< "$scaled" | base64 -d | head -c 24 | od -An -tx1 | tr -d ' \n')"
+          # The same tools over MCP.
+          mcp=$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$base/mcp")
+          expect 'POST /mcp tools/list' 200 "$(tail -n 1 <<< "$mcp")"
+          expect 'MCP tools' 5 "$(head -n -1 <<< "$mcp" | jq '.result.tools | length')"
       - uses: docker/login-action@v3
         if: inputs.version
         with:

@@ -10,7 +10,7 @@ This is not the local desktop API on `127.0.0.1:47831` (documents stored in `.pa
 
 | Route | Method | Key | Result |
 | --- | --- | --- | --- |
-| `/v1/health` | `GET` | no | `{ "status": "ok", "naam": "open-paint-studio", "versie": "2026.54.0" }` |
+| `/v1/health` | `GET` | no | `{ "status": "ok", "name": "open-paint-studio", "version": "2026.53.0" }` (also as `naam` and `versie`) |
 | `/v1/openapi.json` | `GET` | no | OpenAPI 3.1, generated from the tool definitions |
 | `/v1/tools` | `GET` | yes | `{ "tools": [{ "name", "description", "inputSchema" }] }` |
 | `/v1/tools/{naam}` | `POST` | yes | runs one tool; the JSON input is the body |
@@ -21,7 +21,13 @@ Every tool takes its own parameters plus **exactly one** of:
 - `tekening`: a Paint document, the JSON the app stores (`"format": "openaec-paint"`, see [desktop API](API.md) for an example);
 - `afbeelding`: `{ "format": "png", "data": "<base64>", "name": "foto.png" }` (`name` is optional).
 
-The answer is `{ "resultaat": ..., "tekening": ..., "afbeelding": ... }`: `resultaat` is what the tool says about the image, `tekening` is the changed Paint document and `afbeelding` the result as a PNG. A file in an answer (`afbeelding`, and `bestand` from `paint_omzetten`) looks like this:
+The answer always has `resultaat`, what the tool says about the image. Beside it:
+
+- a tool that changes the image (`paint_tekenen`, `paint_schalen`, `paint_bijsnijden`) returns `tekening`, the changed Paint document, when the input was a `tekening`, and `afbeelding`, the result as a PNG, when the input was an `afbeelding`; never both;
+- a tool that only reads (`paint_lagen`) returns only `resultaat`;
+- `paint_omzetten` returns `bestand`, the converted file.
+
+A file in an answer (`afbeelding` and `bestand`) looks like this:
 
 ```json
 {
@@ -34,7 +40,7 @@ The answer is `{ "resultaat": ..., "tekening": ..., "afbeelding": ... }`: `resul
 }
 ```
 
-Arguments are never paths or URLs: the service reads no files and fetches nothing. An argument that looks like a path is refused with a 422.
+Path-like arguments (absolute paths, `file:` and `..`; free text in `tekst` excepted) are refused with a 422 `PAD_NIET_TOEGESTAAN`. The service never reads files or fetches URLs: the image or drawing comes in the body.
 
 ## Keys
 
@@ -61,14 +67,14 @@ Never share the key itself, and never put it in a URL. Use TLS in front of the s
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `API_KEY_SHA256` | none | SHA-256 hex digests of the keys, separated by commas |
+| `API_KEY_SHA256` | none | SHA-256 hex digests of the keys, separated by commas, semicolons or whitespace |
 | `OPENAEC_API_SLEUTELS` | none | the same; when both are set, the keys from both count |
 | `PORT` | `8080` | port |
 | `HOST` | `0.0.0.0` | address to listen on |
 
 | Limit | Value |
 | --- | --- |
-| Request body | 2 MB (base64 makes a file a third larger: a PNG of at most about 1.5 MB) |
+| Request body | 2 MiB (2,097,152 bytes; base64 makes a file a third larger: a PNG of at most about 1.5 MB) |
 | Requests at the same time | 2; a third gets a 503 at once, with `Retry-After` |
 | Time per request | 30 seconds, then a 504 |
 | Container | about 1 GB memory and 1–2 CPU; read-only root filesystem with `/tmp` in memory (tmpfs) |
@@ -81,24 +87,31 @@ Every error is JSON:
 { "error_code": "...", "melding": "what went wrong", "remedie": "what to do about it", "request_id": "..." }
 ```
 
-| Status | When |
-| --- | --- |
-| 400 | the body is not valid JSON |
-| 401 | no key, or a wrong key |
-| 403 | the request comes from a browser (`Origin` header); the service is meant for server-to-server calls |
-| 404 | unknown tool or route |
-| 405 | method not allowed (for example `GET /mcp`) |
-| 413 | body over 2 MB |
-| 415 | the body is not `application/json` |
-| 422 | invalid or incomplete input, including both or neither of `tekening` and `afbeelding`, and path-like arguments; `melding` names the field |
-| 503 | busy: more than 2 requests at once; try again after `Retry-After` seconds |
-| 504 | the tool took longer than 30 seconds |
+| Status | `error_code` | When |
+| --- | --- | --- |
+| 400 | `ONGELDIGE_JSON` | the body is not valid JSON |
+| 400 | `LICHAAM_ONLEESBAAR` | the body did not arrive completely |
+| 401 | `TOEGANG_GEWEIGERD` | no key, or a wrong key |
+| 403 | `HERKOMST_GEWEIGERD` | the request comes from a browser (`Origin` header); the service is meant for server-to-server calls |
+| 404 | `ROUTE_ONBEKEND`, `TOOL_ONBEKEND` | unknown route or tool |
+| 405 | `METHODE_NIET_TOEGESTAAN` | method not allowed (for example `GET /mcp`); the `Allow` header names the right one |
+| 413 | `LICHAAM_TE_GROOT` | body over 2 MiB |
+| 415 | `GEEN_JSON` | the body is not `application/json` |
+| 422 | `ONGELDIGE_INVOER`, `TEKENING_OF_AFBEELDING`, `ONGELDIGE_TEKENING`, `ONGELDIGE_AFBEELDING`, `ONGELDIGE_ARGUMENTEN`, `PAD_NIET_TOEGESTAAN` | invalid or incomplete input, both or neither of `tekening` and `afbeelding`, or a path-like argument; `melding` names the field |
+| 422 | `GEEN_PNG` | `afbeelding.data`, or an image in a layer of the `tekening`, is not a complete PNG |
+| 422 | `TE_GROOT`, `BUITEN_AFBEELDING`, `TE_VEEL_LAGEN`, … | the tool refuses the input: the code of the app, in capitals |
+| 422 | `TE_COMPLEX` | the tool needs more memory than allowed |
+| 422 | `TE_DIEP` | the input is nested too deeply |
+| 422 | `VERWERKING_MISLUKT` | the input passed the checks, but the tool cannot process it |
+| 500 | `INTERNE_FOUT` | the service failed; mention the `request_id` |
+| 503 | `DIENST_BEZET` | more than 2 requests at once; try again after `Retry-After` seconds (1) |
+| 504 | `TIJDSLIMIET` | the tool took longer than 30 seconds and was stopped |
 
-Over MCP a tool error is a result with `isError: true` and the same content.
+Over MCP a tool error is a result with `isError: true` and the same JSON as text. A request to `/mcp` without `Accept: application/json, text/event-stream` gets the JSON-RPC error of the MCP SDK, not this format.
 
 ## Tools
 
-Coordinates and sizes are in px, with the origin at the top left. A layer is one shape, text, fill or image in the drawing. The tools that change the image return a summary of the new drawing (name, width, height, number of layers) as `resultaat`.
+Coordinates and sizes are in px, with the origin at the top left. A layer is one shape, text, fill or image in the drawing. The tools that change the image return a summary of the new drawing as `resultaat`: `naam`, `breedte`, `hoogte`, `achtergrond` (`#RRGGBB` or `transparent`), `vectorenBewaren` and `lagen` (the number of layers). The state of the editor (tool, undo) is left out: the service has none.
 
 ### `paint_lagen`: list the layers
 
@@ -174,7 +187,7 @@ Returns the file as `bestand` (`media_type` `image/png` or `image/svg+xml`). Thi
 
 ## Run it
 
-The image `ghcr.io/openaec-foundation/open-paint-studio-api:<versie>` is published for `linux/amd64` and `linux/arm64` when a release tag is pushed; `<versie>` is the version without `v`, for example `2026.54.0`. Run it like the SuperCloud does:
+The image `ghcr.io/openaec-foundation/open-paint-studio-api:<versie>` is published for `linux/amd64` and `linux/arm64` when a release tag is pushed; `<versie>` is the version without `v`, for example `2026.53.0`. Run it like the SuperCloud does:
 
 ```sh
 docker run --rm --read-only --tmpfs /tmp --memory 1g --cpus 2 \
@@ -204,6 +217,12 @@ curl -H "Authorization: Bearer $SLEUTEL" -H 'Content-Type: application/json' \
 ```
 
 Older macOS versions decode with `base64 -D` instead of `base64 -d`.
+
+The release notes name the image by its digest (`API image: ghcr.io/openaec-foundation/open-paint-studio-api:<versie>@sha256:…`). The image has a build provenance attestation; check it with:
+
+```sh
+gh attestation verify oci://ghcr.io/openaec-foundation/open-paint-studio-api@<digest> --repo OpenAEC-Foundation/open-paint-studio
+```
 
 ## What OpenAEC does after a release
 
