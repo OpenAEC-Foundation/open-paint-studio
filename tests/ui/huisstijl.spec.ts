@@ -51,16 +51,16 @@ async function desktop(page: Page, start: Partial<Mock> = {}) {
 const mock = <T>(page: Page, change: (state: Mock) => T) => page.evaluate(`(${change.toString()})(window.huisstijlMock)`) as Promise<T>;
 const calls = (page: Page) => mock(page, state => state.calls.map(call => call.command));
 
-/** OpenAEC everywhere: the palette of the app, no colours of a company and no logo. */
-async function openaec(page: Page) {
+/** OpenAEC everywhere: the palette of the app, no colours of a company and no logo. Only the desktop app has Logo invoegen. */
+async function openaec(page: Page, desktopApp = true) {
   await expect(status(page)).toHaveText('Huisstijl: OpenAEC');
   await expect(page.locator('.palette button')).toHaveCount(30);
   await expect(page.locator('.brand-palette')).toHaveCount(0);
-  await expect(insertLogo(page)).toBeDisabled();
+  if (desktopApp) await expect(insertLogo(page)).toBeDisabled(); else await expect(insertLogo(page)).toHaveCount(0);
 }
 
 test('in the browser the house style is OpenAEC, and cannot be chosen', async ({ page }) => {
-  await page.goto('/'); await saved(page); await openaec(page);
+  await page.goto('/'); await saved(page); await openaec(page, false);
   await status(page).click(); await expect(dialog(page)).toBeVisible();
   await expect(dialog(page).locator('.huisstijl-details')).toContainText('OpenAEC'); await expect(dialog(page).locator('.huisstijl-details')).toContainText('Ingebouwd in de app');
   await expect(dialog(page)).toContainText('De huisstijl kies je in de desktop-app.');
@@ -75,7 +75,7 @@ test.describe('desktop app', () => {
     await expect(status(page)).toHaveText('Huisstijl: Voorbeeldbouw B.V.');
     expect((await mock(page, state => state.calls.find(call => call.command === 'huisstijl_open_folder')))?.args).toEqual({ path: folder });
     const details = dialog(page).locator('.huisstijl-details');
-    await expect(details).toContainText('Voorbeeldbouw B.V.'); await expect(details).toContainText(folder);
+    await expect(details).toContainText('Voorbeeldbouw B.V.'); await expect(details).toContainText(`Uit de map ${folder}`);
     await expect(dialog(page).locator('img.huisstijl-logo')).toBeVisible(); await expect(dialog(page).locator('img.huisstijl-logo')).toHaveAttribute('src', logo);
     await expect(dialog(page).locator('.huisstijl-swatches span')).toHaveCount(brandColors.length);
     for (const hex of brandColors) await expect(dialog(page).locator(`.huisstijl-swatches span[title="${hex}"]`)).toBeVisible();
@@ -136,7 +136,7 @@ test.describe('desktop app', () => {
   test('a folder without a readable brand.yaml, or another error: a message, and nothing changes', async ({ page }) => {
     await desktop(page, { fail: 'Kan C:\\Bedrijf\\leeg\\brand.yaml niet lezen: het bestand bestaat niet' });
     await status(page).click(); await choose(page).click();
-    await expect(dialog(page).locator('.huisstijl-error')).toHaveText('Deze map heeft geen leesbare brand.yaml.');
+    await expect(dialog(page).locator('.huisstijl-error')).toHaveText('Dit is geen geldige brand.yaml: brand.name ontbreekt of het bestand is onleesbaar.');
     await expect(status(page)).toHaveText('Huisstijl: OpenAEC'); await expect(page.locator('.brand-palette')).toHaveCount(0);
     await mock(page, state => { state.fail = 'Toegang geweigerd'; }); await choose(page).click();
     await expect(dialog(page).locator('.huisstijl-error')).toHaveText('De huisstijl kon niet worden ingesteld. Probeer het opnieuw.');
@@ -146,5 +146,63 @@ test.describe('desktop app', () => {
     // Closing the window clears the message.
     await mock(page, state => { state.fail = 'brand.yaml ontbreekt'; state.folder = 'C:\\leeg'; }); await choose(page).click(); await expect(dialog(page).locator('.huisstijl-error')).toBeVisible();
     await dialog(page).getByRole('button', { name: 'Close' }).click(); await status(page).click(); await expect(dialog(page).locator('.huisstijl-error')).toHaveCount(0);
+  });
+
+  test('looking again when the window comes back reads the logo only when its file changed', async ({ page }) => {
+    await desktop(page, { installed: voorbeeldbouw });
+    await expect(status(page)).toHaveText('Huisstijl: Voorbeeldbouw B.V.'); await expect(insertLogo(page)).toBeEnabled();
+    const logoCalls = async () => (await calls(page)).filter(command => command === 'huisstijl_logo').length;
+    const before = await logoCalls();
+    await mock(page, state => { const next = JSON.parse(JSON.stringify(state.installed)); next.summary.tradeName = 'Zelfde Logo'; state.installed = next; });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(status(page)).toHaveText('Huisstijl: Zelfde Logo');
+    expect(await logoCalls()).toBe(before); await expect(insertLogo(page)).toBeEnabled();
+    await mock(page, state => { const next = JSON.parse(JSON.stringify(state.installed)); next.summary.logo = 'C:\\Bedrijf\\nieuw-logo.png'; state.installed = next; });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(logoCalls).toBe(before + 1);
+  });
+
+  test('where it comes from: a folder without the \\\\?\\ prefix, or a trade name of the SuperCloud', async ({ page }) => {
+    const long = JSON.parse(JSON.stringify(voorbeeldbouw)); long.dir = `\\\\?\\${folder}`;
+    await desktop(page, { installed: long });
+    await status(page).click();
+    await expect(dialog(page).locator('.huisstijl-details')).toContainText(`Uit de map ${folder}`); await expect(dialog(page).locator('.huisstijl-details')).not.toContainText('\\\\?\\');
+    await mock(page, state => { const next = JSON.parse(JSON.stringify(state.installed)); next.dir = '\\\\?\\UNC\\nas\\bedrijf\\huisstijl'; state.installed = next; });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(dialog(page).locator('.huisstijl-details')).toContainText('Uit de map \\\\nas\\bedrijf\\huisstijl');
+    await mock(page, state => { const next = JSON.parse(JSON.stringify(state.installed)); next.summary.origin = 'cloud'; next.summary.host = 'voorbeeldbouw.open-aec.com'; state.installed = next; });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(dialog(page).locator('.huisstijl-details')).toContainText('Voorbeeldbouw B.V., uit de SuperCloud (voorbeeldbouw.open-aec.com)');
+  });
+
+  test('an SVG logo with only a viewBox keeps its shape', async ({ page }) => {
+    const svg = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"><rect width="400" height="100" fill="#e11d48"/></svg>').toString('base64')}`;
+    await desktop(page, { installed: voorbeeldbouw, logo: svg });
+    await insertLogo(page).click(); await expect(items(page)).toHaveCount(1);
+    const outline = (await page.locator('.selection-outline').boundingBox())!;
+    expect(Math.abs(outline.width / outline.height - 4)).toBeLessThan(0.05);
+    const [width, height] = await size(page), margin = 0.03 * Math.min(width, height);
+    // Filled to its edges: the drawing is not squeezed into part of the object.
+    await expect.poll(() => color(page, width - margin - 3, height - margin - 3)).toEqual(rose);
+    await expect.poll(() => color(page, width - margin - 0.18 * width + 3, height - margin - 0.045 * width + 3)).toEqual(rose);
+  });
+
+  test.describe('at 1440 × 900', () => {
+    test.use({ viewport: { width: 1440, height: 900 } });
+    test('15 colours of a company: the ribbon shows 10 and gets no wider, the dialog shows all', async ({ page }) => {
+      const colors = Array.from({ length: 15 }, (_, n) => ({ key: `kleur${n}`, hex: `#${(0x102030 + n * 0x0a0b0c).toString(16).padStart(6, '0')}` }));
+      await desktop(page); await openaec(page);
+      const group = page.locator('.ribbon-group').filter({ has: page.locator('.color-control') }), ribbon = page.locator('.paint-ribbon');
+      const without = (await group.boundingBox())!.width;
+      await page.evaluate(list => { const state = (window as unknown as { huisstijlMock: Mock }).huisstijlMock, next = JSON.parse(JSON.stringify(state.next)); next.summary.colors = list; state.installed = next; }, colors);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(page.locator('.brand-palette button')).toHaveCount(10);
+      expect(await page.locator('.brand-palette button').evaluateAll(buttons => buttons.map(b => b.getAttribute('title')))).toEqual(colors.slice(0, 10).map(c => c.hex));
+      expect(Math.abs((await group.boundingBox())!.width - without)).toBeLessThan(1);
+      expect(await ribbon.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      const box = (await page.locator('.brand-palette').boundingBox())!, row = (await page.locator('.palette').boundingBox())!;
+      expect(Math.abs(box.x - row.x)).toBeLessThan(1); expect(Math.abs(box.width - row.width)).toBeLessThan(1);
+      await status(page).click(); await expect(dialog(page).locator('.huisstijl-swatches span')).toHaveCount(15);
+    });
   });
 });

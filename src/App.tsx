@@ -98,14 +98,17 @@ export default function App() {
   // The IFCX file picked in the open window, with what its details show; `docs` when it comes from Docs.
   const [chosen, setChosen] = useState<{ file: File; width: number; height: number; schemaVersion?: string; empty: boolean; docs?: OpenedDocsFile } | null>(null);
   // The house style of the company (huisstijl.ts): its colours and logo. Without one everything stays OpenAEC.
-  const [houseStyle, setHouseStyle] = useState<HouseStyle>(OPENAEC_HOUSE_STYLE), houseStyleTurn = useRef(0);
+  const [houseStyle, setHouseStyle] = useState<HouseStyle>(OPENAEC_HOUSE_STYLE), houseStyleTurn = useRef(0), houseStyleNow = useRef(houseStyle);
+  houseStyleNow.current = houseStyle;
   /** A choice made in the dialog: a look that was already under way must not undo it. */
   const chooseHouseStyle = useCallback((next: HouseStyle) => { houseStyleTurn.current++; setHouseStyle(next); }, []);
   useEffect(() => {
     // Another OpenAEC tool may choose another house style meanwhile (actief.json): look again when the window comes back.
     const look = () => {
       const turn = ++houseStyleTurn.current;
-      void loadHouseStyle().then(next => { if (turn === houseStyleTurn.current) setHouseStyle(now => JSON.stringify(now) === JSON.stringify(next) ? now : next); });
+      // The logo is only read again when the folder or its logo file changed; the rest is compared without it.
+      const same = (a: HouseStyle, b: HouseStyle) => a.logo === b.logo && JSON.stringify({ ...a, logo: null }) === JSON.stringify({ ...b, logo: null });
+      void loadHouseStyle(houseStyleNow.current).then(next => { if (turn === houseStyleTurn.current) setHouseStyle(now => same(now, next) ? now : next); });
     };
     look(); window.addEventListener('focus', look);
     return () => { houseStyleTurn.current++; window.removeEventListener('focus', look); };
@@ -1099,7 +1102,7 @@ export default function App() {
           {tool==='select'&&typeof selection==='number'&&<RibbonMenu icon={MousePointer2} label="Object">          {selectedOperation?.type==='text'&&<div className="text-settings"><select aria-label="Font" value={textFont} onChange={e=>setTextFont(e.target.value as typeof textFont)}><option value="sans-serif">Sans serif</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select><label><input type="checkbox" checked={textBold} onChange={e=>setTextBold(e.target.checked)}/>{language==='nl'?'Vet':'Bold'}</label></div>}{selectedOperation&&'filled' in selectedOperation&&<label><input type="checkbox" checked={filled} onChange={e=>setFilled(e.target.checked)}/>{t('filled')}</label>}          {tool==='select'&&selection!==null&&selectedOperation&&<div className="object-actions"><button className="ribbon-small-button" disabled={!('color' in selectedOperation)} onClick={()=>{if(!('color' in selectedOperation))return;if(selectedOperation.type==='fill'){void recolorSelected();return;}const op={...selectedOperation,color,...('size' in selectedOperation?{size,opacity:opacity/100}:{}),...(selectedOperation.type==='text'?{fontFamily:textFont,bold:textBold}:{}),...('filled' in selectedOperation?{filled}: {})};if(JSON.stringify(op)===JSON.stringify(selectedOperation))return;/* as it was: nothing to undo */commit({...doc,operations:doc.operations.map((item,i)=>i===selection?op:item)});}}>{t('objectApply')}</button><button className="ribbon-small-button" onClick={() => void removeSelected()}><Trash2 size={13}/>{t('deleteObject')}</button></div>}</RibbonMenu>}
         </div></RibbonGroup>
         <RibbonGroup label={t('colors')}><div className="color-control"><label className="current-color" style={{ background: color }} title={t('color')}><input type="color" aria-label={t('color')} value={color} onChange={e => setColor(e.target.value)}/></label><div className="palettes"><div className="palette">{OPENAEC_PALETTE.map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => setColor(c)}/>)}</div>
-          {houseStyle.colors.length > 0 && <div className="brand-palette" role="group" aria-label={`${t('huisstijlColors')}: ${houseStyle.name}`}>{houseStyle.colors.map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => setColor(c)}/>)}</div>}</div></div></RibbonGroup>
+          {houseStyle.colors.length > 0 && <div className="brand-palette" role="group" aria-label={`${t('huisstijlColors')}: ${houseStyle.name}`}>{houseStyle.colors.slice(0, 10).map(c => <button key={c} style={{ background: c }} className={c === color ? 'color-active' : ''} title={c} aria-label={c} onClick={() => setColor(c)}/>)}</div>}</div></div></RibbonGroup>
         <RibbonGroup label={t('image')}><div className="image-commands">
           <button onClick={()=>{setTool('crop');notify(t('cropHint'));}}><Crop size={16}/>{t('crop')}</button>
           <button onClick={()=>{setNewWidth(doc.width);setNewHeight(doc.height);setModal('resize');}}><Scaling size={16}/>{t('resize')}</button>
@@ -1111,9 +1114,9 @@ export default function App() {
           <button onClick={()=>{setCorrections({brightness:0,contrast:0,saturation:100});setModal('adjust');}}><SlidersHorizontal size={16}/>{t('adjustments')}</button>
           <RibbonMenu icon={Contrast} label={language==='nl'?'Filters':'Filters'}><button onClick={()=>void filterImage('grayscale')}>{t('grayscale')}</button><button onClick={()=>void filterImage('invert')}>{t('invert')}</button><button onClick={()=>void filterImage('sepia')}>{t('sepia')}</button></RibbonMenu>
           <RibbonMenu icon={ImageIcon} label={t('canvas')}><label>{t('background')}<select aria-label={t('background')} value={doc.background} onChange={e=>commit({...doc,background:e.target.value})}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option>{!['#ffffff','transparent'].includes(doc.background)&&<option value={doc.background}>{doc.background}</option>}</select></label><button disabled={!doc.operations.length} onClick={()=>void clearCanvas()}><Trash2 size={15}/>{t('clear')}</button></RibbonMenu>
-        </div><div className="image-commands">
+        </div>{isDesktop() && !isPlatformBuild && <div className="image-commands">
           <button disabled={!houseStyle.logo} title={houseStyle.logo?`${t('insertLogo')}: ${houseStyle.name}`:t('insertLogoHint')} onClick={()=>void insertLogo()}><ImagePlus size={16}/>{t('insertLogo')}</button>
-        </div></RibbonGroup>
+        </div>}</RibbonGroup>
         <RibbonGroup label={t('view')}><div className="view-commands"><button onClick={fit}><Scan size={16}/>{t('fit')}</button>
           <RibbonMenu icon={Grid2X2} label={t('view')}><button onClick={()=>setGrid(!grid)} aria-pressed={grid}><Grid2X2 size={16}/>{t('grid')}{grid&&<Check size={14}/>}</button><button onClick={()=>setZoom(100)}>{t('actual')}</button><button onClick={()=>safeZoom(zoom-25)}><ZoomOut size={16}/>−</button><button onClick={()=>safeZoom(zoom+25)}><ZoomIn size={16}/>+</button><hr/><button onClick={()=>setInspectorOpen(!inspectorOpen)}><PanelRight size={16}/>{t('properties')}</button><button onClick={()=>setFocus(!focus)}><Maximize2 size={16}/>{t('fullscreen')}</button><button onClick={()=>setModal('settings')}>{t('settings')}</button></RibbonMenu>
           <button onClick={()=>setFocus(!focus)}><Maximize2 size={16}/>{t('fullscreen')}</button>

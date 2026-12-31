@@ -26,7 +26,15 @@ export interface HuisstijlSummary {
 }
 export interface Installed { dir: string; summary: HuisstijlSummary }
 /** What the app uses: the colours to offer, the logo to insert, and where it came from. */
-export interface HouseStyle { origin: 'openaec' | 'cloud' | 'map'; name: string; colors: string[]; logo: string | null; warnings: string[]; dir?: string }
+export interface HouseStyle {
+  origin: 'openaec' | 'cloud' | 'map'; name: string; colors: string[]; logo: string | null; warnings: string[];
+  /** The folder, as a person writes it (without the \\?\ prefix of Windows). */
+  dir?: string;
+  /** The trade name and the SuperCloud environment it came from, for the dialog. */
+  tradeName?: string; host?: string;
+  /** The logo file on disk: when it stays the same, the logo is not read again. */
+  logoFile?: string;
+}
 
 /** The colours of the app itself, the same as in App.tsx. */
 export const OPENAEC_PALETTE: string[] = ['#36363e', '#ffffff', '#a1a1aa', '#d97706', '#f59e0b', '#ea580c', '#dc2626', '#e11d48', '#9333ea', '#4f46e5', '#2563eb', '#0891b2', '#0d9488', '#16a34a', '#65a30d', '#854d0e', '#78716c', '#e7e5e4', '#fcd34d', '#fed7aa', '#fecaca', '#fbcfe8', '#e9d5ff', '#c7d2fe', '#bfdbfe', '#a5f3fc', '#99f6e4', '#bbf7d0', '#d9f99d', '#d6d3d1'];
@@ -36,6 +44,12 @@ export const OPENAEC_HOUSE_STYLE: HouseStyle = { origin: 'openaec', name: 'OpenA
 const first = ['primary', 'secondary', 'accent', 'text', 'background'];
 const maxColors = 15;
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+/** A path of Windows as a person writes it: `\\?\UNC\server\share` is `\\server\share`, `\\?\C:\x` is `C:\x`. */
+export function displayPath(path: string): string {
+  if (/^\\\\\?\\UNC\\/i.test(path)) return `\\\\${path.slice(8)}`;
+  if (/^\\\\\?\\[a-z]:/i.test(path)) return path.slice(4);
+  return path;
+}
 
 /** The house style for the app from what the Rust side returns. Anything missing or wrong is left out, never thrown. */
 export function houseStyleOf(installed: Installed | null, logo: string | null): HouseStyle {
@@ -49,14 +63,14 @@ export function houseStyleOf(installed: Installed | null, logo: string | null): 
     const hex = text(color.c.hex).toLowerCase();
     if (/^#[0-9a-f]{6}$/.test(hex)) seen.add(hex);
   }
-  const dir = text(installed.dir);
+  const dir = displayPath(text(installed.dir)), tradeName = text(summary.tradeName), host = text(summary.host), logoFile = text(summary.logo);
   return {
     origin: summary.origin === 'cloud' ? 'cloud' : 'map',
-    name: text(summary.tradeName) || text(summary.brand) || dir.split(/[/\\]/).filter(Boolean).pop() || 'OpenAEC',
+    name: tradeName || text(summary.brand) || dir.split(/[/\\]/).filter(Boolean).pop() || 'OpenAEC',
     colors: [...seen].slice(0, maxColors),
     logo: typeof logo === 'string' && logo.startsWith('data:image/') ? logo : null,
     warnings: (Array.isArray(summary.warnings) ? summary.warnings : []).filter((w): w is string => typeof w === 'string' && !!w.trim()),
-    ...dir ? { dir } : {},
+    ...dir ? { dir } : {}, ...tradeName ? { tradeName } : {}, ...host ? { host } : {}, ...logoFile ? { logoFile } : {},
   };
 }
 
@@ -75,14 +89,41 @@ export function logoOperation(png: { data: string; width: number; height: number
   return operationSchema.parse({ type: 'image', id: newId(), data: png.data, sourceSize: { width: pw, height: ph }, transform: [scale, 0, 0, scale, x, y] });
 }
 
+const units: Record<string, number> = { '': 1, px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 };
+const svgLength = (value: string | undefined) => {
+  const m = value && /^\s*([0-9]*\.?[0-9]+(?:e[-+]?[0-9]+)?)\s*(px|pt|pc|in|cm|mm)?\s*$/i.exec(value);
+  const length = m ? Number(m[1]) * units[(m[2] ?? '').toLowerCase()] : 0;
+  return length > 0 && Number.isFinite(length) ? length : 0;
+};
+/**
+ * The shape of an SVG logo (a data URL): from its width and height, or from its viewBox when it has no size of its
+ * own (a percentage or nothing). Null when it is no SVG or says nothing about its shape.
+ */
+export function svgShape(dataUrl: string): { width: number; height: number } | null {
+  const m = /^data:image\/svg\+xml(;[^,]*)?,(.*)$/is.exec(dataUrl);
+  if (!m) return null;
+  let source: string;
+  try { source = /;base64/i.test(m[1] ?? '') ? atob(m[2]) : decodeURIComponent(m[2]); } catch { return null; }
+  const tag = /<svg\b([^>]*)>/i.exec(source)?.[1] ?? '';
+  const attribute = (name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*(["'])(.*?)\\1`, 'is').exec(tag)?.[2];
+  const width = svgLength(attribute('width')), height = svgLength(attribute('height'));
+  const box = (attribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number), ratio = box.length === 4 && box[2] > 0 && box[3] > 0 ? box[2] / box[3] : 0;
+  if (width && height) return { width, height };
+  if (ratio) return width ? { width, height: width / ratio } : height ? { width: height * ratio, height } : { width: ratio, height: 1 };
+  return null;
+}
+
 /** A logo (PNG, SVG or JPEG) as a PNG of at most `max` pixels each way, as an image object needs. Only in the browser. */
 export async function rasteriseLogo(dataUrl: string, max = 1024): Promise<{ data: string; width: number; height: number }> {
   const image = new Image();
   image.decoding = 'async';
   await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = () => reject(new Error('logo')); image.src = dataUrl; });
-  // An SVG without a size of its own gets the largest size.
-  const w = image.naturalWidth || image.width || max, h = image.naturalHeight || image.height || max;
-  const scale = Math.min(1, max / w, max / h);
+  // An SVG is drawn sharp at the largest size, in its own shape: an SVG with only a viewBox has no natural size (or the
+  // 300 × 150 of the browser), so its shape comes from the viewBox. Without anything at all it is square.
+  const svg = dataUrl.startsWith('data:image/svg+xml');
+  const shape = svg ? svgShape(dataUrl) ?? (image.naturalWidth && image.naturalHeight ? { width: image.naturalWidth, height: image.naturalHeight } : { width: 1, height: 1 }) : null;
+  const w = shape?.width || image.naturalWidth || image.width || max, h = shape?.height || image.naturalHeight || image.height || max;
+  const scale = svg ? max / Math.max(w, h) : Math.min(1, max / w, max / h);
   const width = Math.max(1, Math.round(w * scale)), height = Math.max(1, Math.round(h * scale));
   const canvas = document.createElement('canvas');
   canvas.width = width; canvas.height = height;
@@ -100,10 +141,21 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 }
 const withLogo = async (installed: Installed | null) => houseStyleOf(installed, installed ? await call<string | null>('huisstijl_logo').catch(() => null) : null);
 
-/** The house style chosen on this computer; the OpenAEC style when there is none or it cannot be read. */
-export async function loadHouseStyle(): Promise<HouseStyle> {
+/**
+ * The house style chosen on this computer; the OpenAEC style when there is none or it cannot be read. With the house
+ * style the app has now, its logo is used again while the folder and the logo file stay the same: looking again each
+ * time the window comes back then costs one small call.
+ */
+export async function loadHouseStyle(now?: HouseStyle): Promise<HouseStyle> {
   if (!hasHouseStyle()) return OPENAEC_HOUSE_STYLE;
-  try { return await withLogo(await call<Installed | null>('huisstijl_status')); } catch { return OPENAEC_HOUSE_STYLE; }
+  try {
+    const installed = await call<Installed | null>('huisstijl_status');
+    if (installed && now && now.origin !== 'openaec') {
+      const next = houseStyleOf(installed, now.logo);
+      if (next.dir === now.dir && next.logoFile === now.logoFile && (next.logo || !next.logoFile)) return next;
+    }
+    return await withLogo(installed);
+  } catch { return OPENAEC_HOUSE_STYLE; }
 }
 /** Lets the user choose a folder with brand.yaml; null when they did not. Throws the error of the Rust side. */
 export async function chooseHouseStyleFolder(): Promise<HouseStyle | null> {

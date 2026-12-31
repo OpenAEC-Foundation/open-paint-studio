@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { operationSchema } from '../shared/document.js';
-import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, houseStyleOf, huisstijlErrorLabel, loadHouseStyle, logoOperation, type Installed, type HuisstijlColor } from '../src/huisstijl.js';
+import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, displayPath, houseStyleOf, huisstijlErrorLabel, loadHouseStyle, logoOperation, svgShape, type Installed, type HuisstijlColor } from '../src/huisstijl.js';
 
 const installed = (colors: HuisstijlColor[], more: Partial<Installed['summary']> = {}): Installed => ({
   dir: 'C:\\Huisstijl\\Bouwbedrijf',
@@ -80,4 +80,59 @@ test('errors of a folder say so', () => {
   assert.equal(huisstijlErrorLabel(new Error('C:\\x\\brand.yaml: The system cannot find the file specified.')), 'huisstijlErrorFolder');
   assert.equal(huisstijlErrorLabel('Access is denied.'), 'huisstijlErrorGeneric');
   assert.equal(huisstijlErrorLabel(undefined), 'huisstijlErrorGeneric');
+});
+
+test('a folder is shown as a person writes it, without the \\\\?\\ prefix of Windows', () => {
+  assert.equal(displayPath('\\\\?\\UNC\\server\\share\\Huisstijl'), '\\\\server\\share\\Huisstijl');
+  assert.equal(displayPath('\\\\?\\C:\\Huisstijl\\Bouwbedrijf'), 'C:\\Huisstijl\\Bouwbedrijf');
+  assert.equal(displayPath('\\\\?\\unc\\nas\\x'), '\\\\nas\\x');
+  for (const path of ['C:\\x', '\\\\server\\share', '/home/x/huisstijl', '']) assert.equal(displayPath(path), path);
+  assert.equal(houseStyleOf({ ...installed([]), dir: '\\\\?\\UNC\\nas\\bedrijf\\huisstijl' }, null).dir, '\\\\nas\\bedrijf\\huisstijl');
+  assert.equal(houseStyleOf({ ...installed([], { tradeName: '', brand: '' }), dir: '\\\\?\\C:\\Huisstijl\\Bouwbedrijf' }, null).name, 'Bouwbedrijf');
+});
+
+test('the dialog knows the trade name, the environment and the logo file', () => {
+  const cloud = houseStyleOf(installed([], { origin: 'cloud', host: 'bouwbedrijf.open-aec.com', tradeName: 'Bouwbedrijf Noord', logo: 'C:\\Huisstijl\\logo.svg' }), png);
+  assert.equal(cloud.origin, 'cloud'); assert.equal(cloud.tradeName, 'Bouwbedrijf Noord'); assert.equal(cloud.host, 'bouwbedrijf.open-aec.com'); assert.equal(cloud.logoFile, 'C:\\Huisstijl\\logo.svg');
+  const folder = houseStyleOf(installed([]), null);
+  assert.equal(folder.host, undefined); assert.equal(folder.logoFile, undefined);
+});
+
+test('the shape of an SVG logo: its size, or its viewBox when it has none', () => {
+  const svg = (root: string, base64 = false) => {
+    const source = `<?xml version="1.0"?><svg ${root}><rect stroke-width="3" width="5" height="5"/></svg>`;
+    return base64 ? `data:image/svg+xml;base64,${Buffer.from(source).toString('base64')}` : `data:image/svg+xml,${encodeURIComponent(source)}`;
+  };
+  assert.deepEqual(svgShape(svg('xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"')), { width: 4, height: 1 });
+  assert.deepEqual(svgShape(svg('viewBox="0,0,300,600"', true)), { width: 0.5, height: 1 });
+  assert.deepEqual(svgShape(svg('width="120" height="40px" viewBox="0 0 10 10"')), { width: 120, height: 40 });
+  assert.deepEqual(svgShape(svg('width="100%" height="100%" viewBox="0 0 200 50"', true)), { width: 4, height: 1 });
+  assert.deepEqual(svgShape(svg('width="200" viewBox="0 0 200 50"')), { width: 200, height: 50 });
+  assert.deepEqual(svgShape(svg("height='1in' viewBox='0 0 2 1'")), { width: 192, height: 96 });
+  assert.equal(svgShape(svg('xmlns="http://www.w3.org/2000/svg"')), null);
+  assert.equal(svgShape(svg('viewBox="0 0 0 10"')), null);
+  assert.equal(svgShape(png), null);
+  assert.equal(svgShape('data:image/svg+xml;base64,@@@'), null);
+});
+
+test('looking again reads the logo only when the folder or its logo file changed', async () => {
+  const calls: string[] = [], logoFile = 'C:\\Huisstijl\\logo.png';
+  let status: Installed | null = installed([{ key: 'primary', hex: '#123456' }], { logo: logoFile });
+  const invoke = async (command: string) => { calls.push(command); return command === 'huisstijl_status' ? status : command === 'huisstijl_logo' ? png : null; };
+  Object.assign(globalThis, { window: { __TAURI_INTERNALS__: { invoke } } });
+  try {
+    const first = await loadHouseStyle();
+    assert.equal(first.logo, png); assert.deepEqual(calls, ['huisstijl_status', 'huisstijl_logo']);
+    // Other colours and another name, the same logo file: no new logo.
+    calls.length = 0; status = installed([{ key: 'primary', hex: '#654321' }], { logo: logoFile, tradeName: 'Ander' });
+    const again = await loadHouseStyle(first);
+    assert.deepEqual(calls, ['huisstijl_status']); assert.equal(again.logo, png); assert.equal(again.name, 'Ander'); assert.deepEqual(again.colors, ['#654321']);
+    // Another logo file, or another folder: the logo is read again.
+    calls.length = 0; status = installed([], { logo: 'C:\\Huisstijl\\nieuw.png' });
+    await loadHouseStyle(again); assert.deepEqual(calls, ['huisstijl_status', 'huisstijl_logo']);
+    calls.length = 0; status = { ...installed([], { logo: logoFile }), dir: 'D:\\Ander' };
+    await loadHouseStyle(again); assert.deepEqual(calls, ['huisstijl_status', 'huisstijl_logo']);
+    calls.length = 0; status = null;
+    assert.equal(await loadHouseStyle(again), OPENAEC_HOUSE_STYLE); assert.deepEqual(calls, ['huisstijl_status']);
+  } finally { delete (globalThis as { window?: unknown }).window; }
 });

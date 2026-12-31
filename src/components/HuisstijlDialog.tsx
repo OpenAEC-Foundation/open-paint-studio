@@ -17,7 +17,11 @@ export default function HuisstijlDialog({ open, close, style, onChange, t }: { o
     catch (e) { setError(huisstijlErrorLabel(e)); }
     finally { setWorking(false); }
   }
-  const origin = style.origin === 'map' ? style.dir ?? t('huisstijlFolder') : style.origin === 'cloud' ? 'SuperCloud' : t('huisstijlBuiltIn');
+  // As OpenAEC-Blueprint words it: a folder, or a trade name of an environment of the SuperCloud.
+  const fill = (label: Label, values: Record<string, string>) => t(label).replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? '');
+  const origin = style.origin === 'map' ? style.dir ? fill('huisstijlFromFolder', { dir: style.dir }) : t('huisstijlFolder')
+    : style.origin === 'cloud' ? fill('huisstijlFromCloud', { tradeName: style.tradeName ?? style.name, host: style.host ?? '' }).replace(' ()', '')
+    : t('huisstijlBuiltIn');
   return <Dialog title={t('huisstijl')} open={open} close={close}>
     <dl className="file-details huisstijl-details">
       <dt>{t('name')}</dt><dd>{style.name}</dd>
