@@ -4,6 +4,7 @@
 # Components
 src/components/AiDialog.tsx: () => void copy(text, what) # copies text to the clipboard
 src/components/AiDialog.tsx: () => void choose(which) # what assistants may do is the person's choice only (agent_settings); no assistant may change it
+src/components/AiDialog.tsx: () => void change({ [which]: '' }) # what assistants may do is the person's choice only (agent_settings); no assistant may change it
 src/components/AiDialog.tsx: e => void change({ allow: e.target.checked }) # what assistants may do is the person's choice only (agent_settings); no assistant may change it
 src/components/AiDialog.tsx: e => void change({ whenAppClosed: e.target.value as AgentSettings['whenAppClosed'] }) # what assistants may do is the person's choice only (agent_settings); no assistant may change it
 src/components/Dialog.tsx: close # closes the window

@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import Dialog from './Dialog';
 import { agentInfo, agentSettings, type AgentInfo, type AgentSettings } from '../openaec-kit/agent';
 import { inApp } from '../openaec-kit/file';
+import { onRecent, recentActions } from '../paintAgent';
 import type { Label } from '../labels';
 import './AiDialog.css';
 
@@ -12,7 +13,7 @@ const said = (error: unknown) => (error instanceof Error ? error.message : Strin
  * OpenAEC launcher decides, everything shows but nothing can be changed. Every change is saved at once. */
 export default function AiDialog({ open, close, t }: { open: boolean; close: () => void; t: (key: Label) => string }) {
   const [info, setInfo] = useState<AgentInfo | null>(null), [error, setError] = useState<{ label?: Label; text: string } | null>(null), [working, setWorking] = useState(false), [copied, setCopied] = useState('');
-  const id = useId(), body = useRef<HTMLDivElement>(null);
+  const id = useId(), body = useRef<HTMLDivElement>(null), recent = useSyncExternalStore(onRecent, recentActions);
   useEffect(() => {
     if (!open || !inApp) return;
     let gone = false;
@@ -55,6 +56,7 @@ export default function AiDialog({ open, close, t }: { open: boolean; close: () 
     <dd className="ai-folder">
       <span>{info?.settings[which] || t('aiDocuments')}</span>
       <button className="ribbon-small-button" disabled={locked} aria-describedby={`${id}-${which}`} onClick={() => void choose(which)}>{t('aiChoose')}</button>
+      {info?.settings[which] && <button className="ribbon-small-button" disabled={locked} aria-describedby={`${id}-${which}`} onClick={() => void change({ [which]: '' })}>{t('aiDocumentsBack')}</button>}
     </dd>
   </>;
   return <Dialog title={t('aiTitle')} open={open} close={close}>
@@ -78,6 +80,12 @@ export default function AiDialog({ open, close, t }: { open: boolean; close: () 
           {folder('writeFolder', 'aiWriteFolder')}
         </dl>
       </fieldset>
+      <section className="ai-recent" aria-labelledby={`${id}-recent`}>
+        <h3 id={`${id}-recent`}>{t('aiRecent')}</h3>
+        {recent.length ? <ol>{recent.map((action, index) => <li key={`${action.at}-${index}`} className={action.error ? 'ai-refused' : undefined}>
+          <time dateTime={new Date(action.at).toISOString()}>{new Date(action.at).toLocaleTimeString()}</time> <code>{action.command}</code>{action.file && <> <span className="ai-file">{action.file}</span></>}{action.error && <> · {t('aiFailed')}</>}
+        </li>)}</ol> : <p>{t('aiNoRecent')}</p>}
+      </section>
     </>}</div>
     {error && <p className="ai-error" role="alert">{error.label ? `${t(error.label)} ${error.text}` : error.text}</p>}
   </Dialog>;

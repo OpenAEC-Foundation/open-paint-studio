@@ -145,9 +145,12 @@ test('document.continue: what happens with the tabs that are open', () => {
   assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, tabs, touched, 20), { kind: 'work', path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file', replace: '1' });
   assert.deepEqual(continueStep({ path: 'C:/c.ifcx', chosen: false, now: 'drawn', saved: 'file' }, tabs, untouched, 20), { kind: 'work', path: 'C:/c.ifcx', chosen: false, opened: null, now: 'drawn', saved: 'file', reuse: '2' });
 
-  // Refused, so nothing is lost: the tab has changes of its own, or the file was saved here in the meantime.
-  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched, 20), /changes of its own/);
-  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', false, 'saved again')], touched, 20), /saved in the app in the meantime/);
+  // Apart, in a new tab without a file, so nothing is lost: the tab has changes of its own, or the file was saved here meanwhile.
+  const apart = { kind: 'work', path: null, chosen: false, opened: null, now: 'drawn', saved: '', apart: true };
+  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched, 20), apart);
+  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', false, 'saved again'), tab('2', null)], untouched, 20), { ...apart, reuse: '2' });
+  // And refused when there is no room for it: the session without a window keeps it.
+  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched, 1), /changes of its own in this file, and 1 drawings open/);
   // As many tabs as Paint keeps: refused, unless the drawing is open already or the empty tab takes it.
   const full = Array.from({ length: 3 }, (_, i) => tab(String(i), `C:/${i}.ifcx`));
   assert.throws(() => continueStep({ path: 'C:/new.ifcx', chosen: true }, full, { id: '2', untouched: false }, 3), /3 drawings open/);

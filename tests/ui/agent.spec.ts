@@ -58,6 +58,7 @@ async function reply(page: Page, ticket: number) {
   return (await argsOf(page, 'agent_reply')).find(args => args.ticket === ticket) as { ticket: number; ok: unknown; error: string | null };
 }
 const ask = async (page: Page, command: string, params: Record<string, unknown> = {}) => reply(page, await send(page, command, params));
+const rectangle = { kind: 'rectangle', from: { x: 10, y: 10 }, to: { x: 120, y: 90 } };
 
 async function line(page: Page, y: number) {
   await page.locator('.ribbon-tools').getByRole('button', { name: 'Lijn', exact: true }).click(); const before = await items(page).count();
@@ -108,12 +109,39 @@ test.describe('desktop app', () => {
   });
 
   test('file.close with unsaved work is an error for an assistant, not a question to the person', async ({ page }) => {
-    await desktop(page); await line(page, 100);
+    await desktop(page);
+    expect((await ask(page, 'file.new', { name: 'Van de assistent' })).error).toBeNull(); await expect(tabs(page)).toHaveCount(2);
+    expect((await ask(page, 'draw.shapes', { shapes: [rectangle] })).error).toBeNull(); await expect(items(page)).toHaveCount(1);
     const answer = await ask(page, 'file.close');
     expect(answer.error).toBe('The drawing has unsaved changes. Save it first, or pass discard: true.');
     await expect(page.locator('dialog[open]')).toHaveCount(0); await expect(items(page)).toHaveCount(1);
     expect((await ask(page, 'file.close', { discard: true })).error).toBeNull();
-    await expect(items(page)).toHaveCount(0); await expect(tabs(page)).toHaveCount(1);
+    await expect(tabs(page)).toHaveCount(1);
+  });
+
+  test('what is the person\'s an assistant cannot close, also with discard, nor take back', async ({ page }) => {
+    await desktop(page); await line(page, 100);
+    for (const params of [{}, { discard: true }]) expect((await ask(page, 'file.close', params)).error).toMatch(/is the person's.*ask the person to close it/);
+    await expect(page.locator('dialog[open]')).toHaveCount(0); await expect(items(page)).toHaveCount(1);
+    expect((await ask(page, 'edit.undo')).error).toMatch(/is the person's, so an assistant cannot take it back/);
+    await expect(items(page)).toHaveCount(1);
+    // Its own step it may take back and do again, not the person's before it.
+    expect((await ask(page, 'draw.shapes', { shapes: [rectangle] })).error).toBeNull(); await expect(items(page)).toHaveCount(2);
+    expect((await ask(page, 'edit.undo')).error).toBeNull(); await expect(items(page)).toHaveCount(1);
+    expect((await ask(page, 'edit.redo')).error).toBeNull(); await expect(items(page)).toHaveCount(2);
+    expect((await ask(page, 'edit.undo')).error).toBeNull();
+    expect((await ask(page, 'edit.undo')).error).toMatch(/is the person's/);
+    // Once the person undoes it, doing it again is theirs too.
+    await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect(items(page)).toHaveCount(0);
+    expect((await ask(page, 'edit.redo')).error).toMatch(/is the person's, so an assistant cannot do it/);
+  });
+
+  test('a network path of an assistant is refused before anything reads it', async ({ page }) => {
+    await desktop(page);
+    for (const path of ['\\\\attacker\\share\\plan.ifcx', '//attacker/share/plan.ifcx', '\\\\?\\UNC\\attacker\\share\\plan.ifcx']) expect((await ask(page, 'file.open', { path })).error).toMatch(/network or device path/);
+    expect((await ask(page, 'file.export', { path: '\\\\attacker\\share\\plan.png', format: 'png' })).error).toMatch(/network or device path/);
+    expect((await ask(page, 'document.continue', { path: '\\\\attacker\\share\\plan.ifcx', chosen: true })).error).toMatch(/network or device path/);
+    expect((await commands(page)).filter(command => /^(host_read|host_write|document_read|document_save)$/.test(command))).toEqual([]);
   });
 
   test('errors of the session come back in English, also with the app in Dutch', async ({ page }) => {
@@ -134,6 +162,19 @@ test.describe('desktop app', () => {
     await expect(page.locator('.document-tab.active')).toContainText('Van de assistent');
     await expect(page.locator('.document-tab.active .tab-dot')).toBeVisible();
     await expect(items(page)).toHaveCount(1);
+  });
+
+  test('document.continue of a drawing that was made empty, with its file: the tab says it is not saved', async ({ page }) => {
+    await desktop(page);
+    const now = JSON.stringify(drawingIfcx(newDocument(400, 300, 'Leeg'), `data:image/png;base64,${createCanvas(400, 300).toBuffer('image/png').toString('base64')}`));
+    expect((await ask(page, 'document.continue', { path: 'C:\\Werk\\leeg.ifcx', chosen: true, now, saved: 'what was saved', unsaved: true, undo: [], redo: [] })).error).toBeNull();
+    await expect(page.locator('.document-tab.active')).toContainText('leeg.ifcx');
+    await expect(page.locator('.document-tab.active .tab-dot')).toBeVisible();
+    const inspect = (await ask(page, 'document.inspect')).ok as { unsaved: boolean; path: string };
+    expect(inspect).toMatchObject({ unsaved: true, path: 'C:\\Werk\\leeg.ifcx' });
+    await expect.poll(async () => (await argsOf(page, 'agent_front')).at(-1)).toEqual({ front: { path: 'C:\\Werk\\leeg.ifcx', chosen: false, elsewhere: false, unsaved: true, kept: false } });
+    // chosen counted only for a file the person chose in this app: this one they did not.
+    expect((await ask(page, 'file.close')).error).toMatch(/unsaved changes/);
   });
 
   test('which drawing is in front goes to the backend when it changes', async ({ page }) => {
@@ -158,6 +199,21 @@ test.describe('desktop app', () => {
     await dialog(page).getByLabel('Als Paint dicht is').selectOption('headless');
     await expect.poll(async () => (await argsOf(page, 'agent_settings')).at(-1)).toEqual({ settings: { allow: false, whenAppClosed: 'headless', readFolder: '', writeFolder: '' } });
     await page.keyboard.press('Escape'); await expect(dialog(page)).toHaveCount(0);
+  });
+
+  test('Verbinden met AI: what assistants did, and the way back to Documenten', async ({ page }) => {
+    await desktop(page, { info: { ...info(), settings: { ...info().settings, readFolder: 'D:\\Tekeningen' } } });
+    await ask(page, 'canvas.background', { color: '#ff0000' });
+    await ask(page, 'file.open', { path: '//attacker/share/plan.ifcx' });
+    await aiButton(page).click();
+    const recent = dialog(page).getByRole('region', { name: 'Laatste acties van assistenten' });
+    await expect(recent.locator('li')).toHaveCount(2);
+    await expect(recent.locator('li').first()).toContainText('file.open //attacker/share/plan.ifcx · geweigerd');
+    await expect(recent.locator('li').nth(1)).toContainText('canvas.background');
+    await expect(dialog(page)).toContainText('D:\\Tekeningen');
+    await dialog(page).getByRole('button', { name: 'Terug naar Documenten' }).click();
+    await expect.poll(async () => (await argsOf(page, 'agent_settings')).at(-1)).toEqual({ settings: { allow: true, whenAppClosed: 'launch', readFolder: '', writeFolder: '' } });
+    await expect(dialog(page).getByRole('button', { name: 'Terug naar Documenten' })).toHaveCount(0);
   });
 
   test('Verbinden met AI: when the launcher decides, nothing can be changed and it says why', async ({ page }) => {

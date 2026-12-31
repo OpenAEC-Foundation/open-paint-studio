@@ -164,10 +164,11 @@ export type Step =
   | { kind: 'front'; id: string }
   | { kind: 'nothing' }
   | { kind: 'open'; path: string; chosen: boolean; reuse?: string }
-  | { kind: 'work'; path: string | null; chosen: boolean; opened: Opened | null; now: string; saved: string; replace?: string; reuse?: string };
+  | { kind: 'work'; path: string | null; chosen: boolean; opened: Opened | null; now: string; saved: string; replace?: string; reuse?: string; apart?: boolean };
 
-/** Decides what `document.continue` does with the tabs that are open; `limit` is how many tabs Paint keeps. Throws, in English,
- * when it would lose something. */
+/** Decides what `document.continue` does with the tabs that are open; `limit` is how many tabs Paint keeps. Work that cannot go
+ * into the tab of its file (that tab has changes of its own, or was saved meanwhile) goes `apart`: in a new tab without a file.
+ * Throws, in English, when it would lose something; then the session without a window keeps the work. */
 export function continueStep(kept: Continue, tabs: OpenTab[], front: { id: string; untouched: boolean } | null, limit: number): Step {
   if (kept.part) throw new Error('Paint keeps one drawing in a file, so it cannot go on with a part of one. Nothing was taken over.');
   const path = kept.path || null, chosen = kept.chosen === true;
@@ -177,9 +178,13 @@ export function continueStep(kept: Continue, tabs: OpenTab[], front: { id: strin
     if (there) return { kind: 'front', id: there.id };
     // A new drawing that is still empty: only of use beside others.
     if (!path && (!work || front?.untouched)) return { kind: 'nothing' };
-  } else if (there?.unsaved) throw new Error('The app has changes of its own in this file.');
-  // Saving merges the two, but what the person saved would be gone from the screen.
-  else if (there?.openedText != null && kept.opened && there.openedText !== kept.opened.text) throw new Error('This file was saved in the app in the meantime.');
+  } else if (there?.unsaved || (there?.openedText != null && kept.opened && there.openedText !== kept.opened.text)) {
+    // The tab has changes of its own, or it was saved here meanwhile: saving would merge the two, but what the person did would be
+    // gone from the screen.
+    const reuse = front?.untouched ? front.id : undefined;
+    if (!reuse && tabs.length >= limit) throw new Error(`The app has changes of its own in this file, and ${limit} drawings open. Nothing was taken over; it can go on once the person closed a tab.`);
+    return { kind: 'work', path: null, chosen: false, opened: null, now: work.now, saved: '', apart: true, ...(reuse && { reuse }) };
+  }
   const reuse = !there && front?.untouched ? front.id : undefined;
   if (!there && !reuse && tabs.length >= limit) throw new Error(`Paint has ${limit} drawings open. Nothing was taken over; it can go on once the person closed a tab.`);
   if (!work) return { kind: 'open', path: path!, chosen, ...(reuse && { reuse }) };
