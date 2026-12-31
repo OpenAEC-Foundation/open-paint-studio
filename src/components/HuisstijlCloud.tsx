@@ -8,7 +8,9 @@ type Phase = 'idle' | 'signingIn' | 'signingOut' | 'fetching';
 /** The house style from the SuperCloud: sign in with the OpenAEC account, choose an environment and a trade name, and fetch it. */
 export default function HuisstijlCloud({ open, style, onChange, language, t }: { open: boolean; style: HouseStyle; onChange: (style: HouseStyle) => void; language: string; t: (key: Label) => string }) {
   const [account, setAccount] = useState<Account>(SIGNED_OUT), [phase, setPhase] = useState<Phase>('idle'), [error, setError] = useState<Label | null>(null);
-  const [host, setHost] = useState(''), [names, setNames] = useState<TradeName[]>([]), [tradeName, setTradeName] = useState('');
+  const [host, setHost] = useState(''), [tradeName, setTradeName] = useState('');
+  // The trade names of the environment: null while they load or when that failed; another attempt loads them again.
+  const [names, setNames] = useState<TradeName[] | null>(null), [namesFailed, setNamesFailed] = useState(false), [attempt, setAttempt] = useState(0);
   const chosen = useRef(style), turn = useRef(0);
   chosen.current = style;
 
@@ -26,7 +28,7 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
   useEffect(() => { if (open) setHost(now => account.environments.some(e => e.host === now) ? now : firstEnvironment(account.environments, chosen.current.host)); }, [open, account]);
   useEffect(() => {
     const mine = ++turn.current;
-    setNames([]); setTradeName('');
+    setNames(null); setNamesFailed(false); setTradeName('');
     if (!open || !host) return;
     setError(null);
     loadTradeNames(host).then(found => {
@@ -34,8 +36,8 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
       setNames(found); setTradeName(firstTradeName(found, chosen.current.tradeName));
       // Asking may have renewed the sign-in, and the new one may not fit in the credential store.
       void loadAccount().then(next => { if (mine === turn.current) setAccount(next); });
-    }, e => { if (mine === turn.current) failed(e); });
-  }, [open, host]);
+    }, e => { if (mine === turn.current) { setNamesFailed(true); failed(e); } });
+  }, [open, host, attempt]);
 
   /** Fetching failed. Signed out elsewhere, or the sign-in ran out: show the way to sign in again. */
   function failed(e: unknown) {
@@ -51,6 +53,12 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
   const leave = () => run('signingOut', async () => setAccount(await signOut()), accountFailed);
   const fetchStyle = () => run('fetching', async () => onChange(await fetchHouseStyle(host, tradeName)), failed);
 
+  /** The button below the choice: fetch, or load the trade names again when that failed. Never a fetch without a trade name. */
+  function proceed() {
+    if (namesFailed) setAttempt(n => n + 1);
+    else if (tradeName) void fetchStyle();
+  }
+
   const busy = phase !== 'idle';
   return <section className="huisstijl-cloud" aria-label={t('huisstijlCloud')}>
     <h3>{t('huisstijlCloud')}</h3>
@@ -62,9 +70,10 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
         {account.environments.length === 0 ? <p>{t('huisstijlNoEnvironments')}</p> : <>
           <div className="form-row">
             <label>{t('huisstijlEnvironment')}<select value={host} disabled={busy} onChange={event => setHost(event.target.value)}>{account.environments.map(e => <option key={e.host} value={e.host}>{e.host}</option>)}</select></label>
-            <label>{t('huisstijlTradeName')}<select value={tradeName} disabled={busy || !names.length} onChange={event => setTradeName(event.target.value)}>{names.map(n => <option key={n.naam} value={n.naam}>{n.naam}</option>)}</select></label>
+            <label>{t('huisstijlTradeName')}<select value={tradeName} disabled={busy || !names?.length} onChange={event => setTradeName(event.target.value)}>{names?.map(n => <option key={n.naam} value={n.naam}>{n.naam}</option>)}</select></label>
           </div>
-          <div className="question-actions"><button className="primary" disabled={busy || !host} onClick={() => void fetchStyle()}>{t(phase === 'fetching' ? 'huisstijlFetching' : 'huisstijlFetch')}</button></div>
+          {names?.length === 0 && <p>{t('huisstijlNoTradeNames')}</p>}
+          <div className="question-actions"><button className="primary" disabled={busy || !(namesFailed || tradeName)} onClick={proceed}>{t(phase === 'fetching' ? 'huisstijlFetching' : namesFailed ? 'huisstijlRetry' : 'huisstijlFetch')}</button></div>
         </>}
       </>}
     {error && <p className="huisstijl-error" role="alert">{t(error)}</p>}

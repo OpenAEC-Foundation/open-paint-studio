@@ -8,7 +8,7 @@ src/components/Drawer.tsx: event => { if (event.key !== 'Tab') return; // Round 
 src/components/HuisstijlCloud.tsx: () => void enter() # signs in with the OpenAEC account in the browser, a setting of this computer and not the drawing
 src/components/HuisstijlCloud.tsx: () => void cancelSignIn() # stops waiting for the browser, a setting of this computer and not the drawing
 src/components/HuisstijlCloud.tsx: () => void leave() # signs out of the OpenAEC account, a setting of this computer and not the drawing
-src/components/HuisstijlCloud.tsx: () => void fetchStyle() # fetches the house style of this computer, a setting and not the drawing
+src/components/HuisstijlCloud.tsx: proceed # fetches the house style of this computer, or loads the trade names again: a setting and not the drawing
 src/components/HuisstijlDialog.tsx: () => void run(clearHouseStyle) # the house style of this computer, a setting and not the drawing
 src/components/HuisstijlDialog.tsx: () => void run(chooseHouseStyleFolder) # opens a window to choose the house style of this computer, a setting and not the drawing
 src/components/ribbon/RibbonMenu.tsx: escape # closes a menu

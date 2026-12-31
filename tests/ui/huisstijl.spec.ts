@@ -198,14 +198,33 @@ test.describe('desktop app', () => {
     await desktop(page, { installed: voorbeeldbouw, account: sam, cloudFail: 'offline' });
     await status(page).click();
     await expect(cloud(page).locator('.huisstijl-error')).toHaveText('Geen verbinding met de omgeving. Controleer je internetverbinding.');
-    await mock(page, state => { state.cloudFail = 'forbidden'; }); await cloudButton(page, 'Ophalen').click();
+    await mock(page, state => { state.cloudFail = 'forbidden'; }); await cloudButton(page, 'Opnieuw proberen').click();
     await expect(cloud(page).locator('.huisstijl-error')).toHaveText('Je mag de huisstijl van deze omgeving niet lezen.');
-    await mock(page, state => { state.cloudFail = 'signed_out'; }); await cloudButton(page, 'Ophalen').click();
+    await mock(page, state => { state.cloudFail = 'signed_out'; }); await cloudButton(page, 'Opnieuw proberen').click();
     await expect(cloud(page).locator('.huisstijl-error')).toHaveText('Je bent niet meer ingelogd. Log opnieuw in.'); await expect(cloudButton(page, 'Inloggen')).toBeEnabled();
     await expect(status(page)).toHaveText('Huisstijl: Voorbeeldbouw B.V.');
     await dialog(page).getByRole('button', { name: 'Close' }).click();
     await mock(page, state => { state.account = { ...(state.sam as object), environments: [] }; }); await status(page).click();
     await expect(cloud(page)).toContainText('Je bent nog geen lid van een omgeving'); await expect(cloudButton(page, 'Ophalen')).toHaveCount(0); await expect(cloud(page).locator('.huisstijl-error')).toHaveCount(0);
+  });
+
+  test('trade names that did not load can be loaded again, and nothing is fetched without one', async ({ page }) => {
+    await desktop(page, { account: sam, cloudFail: 'offline', names: { ...names, advies: [] } });
+    const count = async (command: string) => (await calls(page)).filter(call => call === command).length;
+    await status(page).click();
+    await expect(cloudButton(page, 'Opnieuw proberen')).toBeEnabled(); await expect(cloudButton(page, 'Ophalen')).toHaveCount(0); await expect(cloud(page).getByLabel('Handelsnaam')).toBeDisabled();
+    await cloudButton(page, 'Opnieuw proberen').click(); await expect.poll(() => count('huisstijl_trade_names')).toBe(2);
+    await expect(cloud(page).locator('.huisstijl-error')).toContainText('Geen verbinding met de omgeving');
+    await mock(page, state => { state.cloudFail = null; }); await cloudButton(page, 'Opnieuw proberen').click();
+    await expect(cloud(page).getByLabel('Handelsnaam')).toHaveValue('Voorbeeld Bouw'); await expect(cloudButton(page, 'Ophalen')).toBeEnabled(); await expect(cloud(page).locator('.huisstijl-error')).toHaveCount(0);
+    expect(await count('huisstijl_trade_names')).toBe(3); expect(await count('huisstijl_fetch')).toBe(0);
+    // An environment without trade names says so: nothing to fetch, and nothing to try again.
+    await cloud(page).getByLabel('Omgeving').selectOption('advies');
+    await expect(cloud(page)).toContainText('Deze omgeving heeft nog geen handelsnaam in Beheer'); await expect(cloudButton(page, 'Ophalen')).toBeDisabled(); await expect(cloudButton(page, 'Opnieuw proberen')).toHaveCount(0);
+    // Fetching failed, but the trade names are there: Ophalen stays.
+    await cloud(page).getByLabel('Omgeving').selectOption('voorbeeld'); await expect(cloudButton(page, 'Ophalen')).toBeEnabled();
+    await mock(page, state => { state.cloudFail = 'offline'; }); await cloudButton(page, 'Ophalen').click();
+    await expect(cloud(page).locator('.huisstijl-error')).toBeVisible(); await expect(cloudButton(page, 'Ophalen')).toBeEnabled(); expect(await count('huisstijl_fetch')).toBe(1);
   });
 
   test('a sign-in that does not fit in the credential store: the window says it lasts only until Paint closes, in Dutch and English', async ({ page }) => {
