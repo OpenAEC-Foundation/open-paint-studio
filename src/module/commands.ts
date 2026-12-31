@@ -314,8 +314,12 @@ function keep<T>(list: Map<string, T>, key: string, value: T, most: number) {
   list.delete(key); list.set(key, value);
   for (const old of list.keys()) { if (list.size <= most) break; list.delete(old); }
 }
-/** The picture of the whole of the last few drawings, by what they look like. Undo, redo and saving again render nothing. */
-const pictures = new Map<string, string>();
+/**
+ * The picture of the whole of the last few drawings, by what they look like. `inFiles`: the picture that came with a text
+ * that was opened, a file or the text of a step the session went back to. `rendered`: made for a file, so that saving
+ * again renders nothing. Only a write for a file renders (see write).
+ */
+const inFiles = new Map<string, string>(), rendered = new Map<string, string>();
 const look = (doc: PaintDocument) => JSON.stringify([doc.width, doc.height, doc.background, doc.operations]);
 /**
  * The files that were opened and are no .ifcx (an .ifcxb, an image), by the text the session keeps of the drawing:
@@ -324,11 +328,13 @@ const look = (doc: PaintDocument) => JSON.stringify([doc.width, doc.height, doc.
 const sources = new Map<string, { kind: string; text: string }>();
 /** The kind of file that the drawing in front came from, when it is no .ifcx. */
 let origin = '';
+/** Set by the session of paint-cli (src-tauri/src/headless.rs) right before a write and an open: see run. */
+let forFile = false, opening: string | undefined;
 
 /** What the host has: a renderer and the rest of the context. Without one, what needs pixels says it needs the app. */
 export function provide(context: Partial<Context>): void {
   host = { ...host, ...context };
-  pictures.clear();
+  inFiles.clear(); rendered.clear();
 }
 /** The drawing in front. */
 export const currentDocument = (): PaintDocument => current;
@@ -355,24 +361,26 @@ const bytesOf = (text: string) => text.startsWith('data:')
  * Throws when it is not understood; then nothing changed.
  */
 export async function open(text: string, kind: string): Promise<void> {
-  if (kind !== 'ifcx' && kind !== 'ifcxb') return openImage(text, kind);
+  const name = opening;
+  opening = undefined;
+  if (kind !== 'ifcx' && kind !== 'ifcxb') return openImage(text, kind, name);
   const content = text.startsWith('data:') ? await textOfIfcx(bytesOf(text)) : text;
   const { doc, file } = await openProject(content, render('Opening a drawing with an unfinished fill'));
   // The picture in the file is that of this drawing, as the app takes it too (project.ts): saving it unchanged renders nothing.
-  if (host.render && file.uri) keep(pictures, look(doc), file.uri, 3);
+  if (host.render && file.uri) keep(inFiles, look(doc), file.uri, 3);
   if (kind === 'ifcxb') keep(sources, (await plainOf(doc, file.places)).plain, { kind, text }, 4);
   current = doc;
   placesInFile = file.places;
   if (kind === 'ifcxb') origin = kind;
 }
 /** An image as a new drawing of one image object, as the app opens one (App.tsx, openFile). */
-async function openImage(text: string, kind: string) {
+async function openImage(text: string, kind: string, name?: string) {
   if (!host.decode) throw new Error(`Opening .${kind} needs the app; without one this module opens .ifcx and .ifcxb.`);
   const bytes = bytesOf(text);
   if (bytes.length > 64_000_000) throw new Error('File exceeds 64 MB');
   const image = await host.decode(bytes), { width, height } = image;
-  // The module does not know the name of the file: the drawing is called what a new one is called.
-  const doc = withIds(documentSchema.parse({ ...newDocument(width, height), background: 'transparent', retainVectors: current.retainVectors,
+  // Named after its file, when the session says which (canvas.opening); otherwise as a new drawing is.
+  const doc = withIds(documentSchema.parse({ ...newDocument(width, height, name?.trim().slice(0, 120) || undefined), background: 'transparent', retainVectors: current.retainVectors,
     operations: [{ type: 'image', data: image.data, sourceSize: { width, height } }] }));
   keep(sources, (await plainOf(doc, places)).plain, { kind, text }, 4);
   current = doc;
@@ -381,12 +389,17 @@ async function openImage(text: string, kind: string) {
 }
 
 /**
- * The drawing as the text of an .ifcx. The same drawing gives the same text. With a renderer the file has the picture of
- * the whole; without one it has not, and other programs show the picture of before until the app saves it again.
+ * The drawing as the text of an .ifcx. The same drawing gives the same text. The session writes after every step, for
+ * undo, and only sometimes for a file: rendering the picture of the whole each time costs seconds for a photo. So the
+ * text has the picture that came with the file while that is still right, and otherwise none. A write for a file
+ * (canvas.forFile right before it) has the picture, made when needed. Without a renderer there is no picture: other
+ * programs show the picture of before until the app saves it again.
  * Any other kind is the file the drawing was opened from, as long as it did not change: an image keeps no drawing.
  */
 export async function write(kind: string): Promise<string> {
-  if (kind === 'ifcx') return ifcxText(current, placesInFile);
+  const file = forFile;
+  forFile = false;
+  if (kind === 'ifcx') return ifcxText(current, placesInFile, file);
   const source = sources.get((await plainOf(current, placesInFile)).plain);
   if (source?.kind === kind) return source.text;
   const opened = origin === kind;
@@ -397,17 +410,24 @@ export async function write(kind: string): Promise<string> {
     ? `The drawing changed since it was opened from the .${kind}, and a .${kind} keeps no drawing. Save it as .ifcx with path, or write a .${kind} with file.export.`
     : `A .${kind} keeps no drawing. Save it as .ifcx with path${extensions[kind] ? `, or write a .${kind} with file.export` : ''}.`);
 }
-async function ifcxText(drawing: PaintDocument, at: Places): Promise<string> {
+async function ifcxText(drawing: PaintDocument, at: Places, forFile: boolean): Promise<string> {
   const { doc, file, plain } = await plainOf(drawing, at);
   if (!host.render) return plain;
-  const key = look(doc), uri = pictures.get(key) ?? (await host.render(doc)).toDataURL('image/png');
-  keep(pictures, key, uri, 3);
+  const key = look(doc);
+  let uri = inFiles.get(key);
+  if (uri === undefined && forFile) keep(rendered, key, uri = rendered.get(key) ?? (await host.render(doc)).toDataURL('image/png'), 3);
+  if (uri === undefined) return plain;
   return JSON.stringify({ ...file, data: file.data.map(node => node.path === at.image ? { ...node, attributes: { [rasterAttribute]: { ...(node.attributes as Record<string, object>)[rasterAttribute], uri } } } : node) });
 }
 
-/** A command on the drawing in front; what it tells, or null. canvas.new is for the session alone (see below). */
+/**
+ * A command on the drawing in front; what it tells, or null. Three are for the session of paint-cli alone, and in no list:
+ * canvas.new (see below), canvas.forFile (the next write is for a file) and canvas.opening (the name of the file it opens next).
+ */
 export async function run(id: string, params: Params): Promise<unknown> {
   if (id === 'canvas.new') return canvasNew(params);
+  if (id === 'canvas.forFile') { forFile = true; return null; }
+  if (id === 'canvas.opening') { opening = typeof params?.name === 'string' ? params.name : undefined; return null; }
   const { doc, value } = await apply(id, params, current, { ...host, capture: host.capture ?? captureWithHost(), write: host.write ?? writeWithHost });
   // Every object gets a name of its own, as in the app, so it keeps its place in the file.
   if (doc) current = withIds(doc);
@@ -456,8 +476,8 @@ async function writeWithHost({ path, format, overwrite, doc }: { path: string; f
   // The session writes a file of the kind its extension says: .jpg is a JPEG as well.
   const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase() ?? '', kind = extensions[extension] === format ? extension : format === 'jpeg' ? 'jpg' : format;
   if (format === 'svg') return files.writeText(path, kind, documentSvg(await fixFills(doc, render('file.export of a drawing with an unfinished fill'))), overwrite);
-  if (format === 'ifcx') return files.writeText(path, kind, await ifcxText(doc, places), overwrite);
-  if (format === 'ifcxb') return writeBytes(await ifcxbBytes(await ifcxText(doc, places)));
+  if (format === 'ifcx') return files.writeText(path, kind, await ifcxText(doc, places, true), overwrite);
+  if (format === 'ifcxb') return writeBytes(await ifcxbBytes(await ifcxText(doc, places, true)));
   if (!host.encode) throw new Error(`file.export as ${format} needs the app: ${host.render ? `nothing here encodes ${format}` : 'there is no renderer here'}. Export as svg, ifcx or ifcxb.`);
   return writeBytes(await host.encode(await fixFills(doc, render(`file.export as ${format}`)), format));
 }
