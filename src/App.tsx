@@ -94,6 +94,9 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const t = useCallback((key: Label) => labels[language][key], [language]);
   const [tab, setTab] = useState('home'), [fileOpen, setFileOpen] = useState(false), [modal, setModal] = useState('');
+  /** The window "Verbinden met AI" stays once it was open, so that closing it gives the focus back as the others do. */
+  const [aiOpened, setAiOpened] = useState(false);
+  if (modal === 'ai' && !aiOpened) setAiOpened(true);
   const [zoom, setZoom] = useState(75), [grid, setGrid] = useState(false), [position, setPosition] = useState<Point>({ x: 0, y: 0 });
   // Draw at physical screen resolution (zoom x devicePixelRatio) so lines stay crisp instead of being bitmap-scaled by CSS.
   const displayScale = Math.min(Math.max(0.1, zoom / 100 * (window.devicePixelRatio || 1)), Math.sqrt(16_000_000 / (doc.width * doc.height)));
@@ -479,6 +482,8 @@ export default function App() {
     return () => { active = false; };
   }, [doc, transient, fail, displayScale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), toastAction ? 12000 : 5000); return () => clearTimeout(timer); }, [toast, toastAction]);
+  // The window Formaat wijzigen shows the size the drawing has, also when an assistant changed it meanwhile.
+  useEffect(() => { if (modal === 'resize') { setNewWidth(doc.width); setNewHeight(doc.height); } }, [doc.width, doc.height]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** The document as a file: the exports and Docs use the same bytes. */
   const encode = useCallback(async (format: DocsFormat | 'ifcxb', doc: PaintDocument, opened: Opened | null, made?: (opened: Opened) => void): Promise<Blob> => {
@@ -623,8 +628,10 @@ export default function App() {
   const readyForAssistant = useCallback(async () => {
     for (const until = Date.now() + 30_000; ;) {
       if (live.current.asking) throw new Error('Paint is busy: the person is answering a question. Nothing was done; try again.');
-      if (!live.current.busy && live.current.loaded && !objectDrag.current && !gesture.current && !fills.current.jobs.length) return;
-      if (Date.now() > until) throw new Error('Paint is busy: the person is working on the drawing. Nothing was done; try again.');
+      // A text field of the person stays as it is: putting it in would close it, and the next letters would pick tools.
+      const typing = live.current.textBox !== null;
+      if (!typing && !live.current.busy && live.current.loaded && !objectDrag.current && !gesture.current && !fills.current.jobs.length) return;
+      if (Date.now() > until) throw new Error(typing ? 'Paint is busy: the person is typing a text in the drawing. Nothing was done; try again once they placed it.' : 'Paint is busy: the person is working on the drawing. Nothing was done; try again.');
       await pause(50);
     }
   }, []);
@@ -648,7 +655,7 @@ export default function App() {
       } finally { if (!direct) setBusy(false); }
     },
     mayDrop: () => ask('closeConfirm', 'closeWithoutSaving'),
-    before: async id => { agentRun.current = null; await readyForAssistant(); await applyText(); await fills.current.last; agentRun.current = id; },
+    before: async id => { agentRun.current = null; await readyForAssistant(); await fills.current.last; agentRun.current = id; },
     say: tell,
   };
   /** What the commands that need the window do: Paint's own functions (filled in below, with every render). */
@@ -1435,8 +1442,10 @@ export default function App() {
     </div>
     <footer className="statusbar"><span className="status-dot"/><span title={t(status)}>{t(status)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={() => void command('view.fit')} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom - 10) })} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => void command('view.zoom', { percent: +e.target.value })}/><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom + 10) })} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => void command('view.actualSize')}>{zoom}%</button><span className="status-divider"/>{agentHere && <><span className="ai-status"><button className={agentDoing ? 'at-work' : undefined} aria-label={t('aiTitle')} title={t('aiTitle')} onClick={() => setModal('ai')}><Bot size={14}/><span>{t('ai')}</span></button><span className="ai-sign" role="status">{agentShown && t('aiStatus').replace('{command}', agentShown)}</span></span><span className="status-divider"/></>}<button className="huisstijl-status" aria-label={t('huisstijl')} title={`${t('huisstijl')}: ${houseStyle.name}`} onClick={() => setModal('huisstijl')}><span>{t('huisstijl')}: {houseStyle.name}</span></button></footer>
     {(busy||filling>0)&&<div className="processing-indicator" role="status"><span/>{t('processing')}</div>}
-    {toast && <div role="status" className="toast">{toast}{toastAction && <button className="toast-action" onClick={() => { setToast(''); toastAction.run(); }}>{toastAction.label}</button>}<button onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
-    {lasting && <div role="alert" className="toast lasting">{lasting}<button onClick={() => setLasting('')} aria-label="Dismiss">×</button></div>}
+    {(toast || lasting) && <div className="toasts">
+      {toast && <div role="status" className="toast">{toast}{toastAction && <button className="toast-action" onClick={() => { setToast(''); toastAction.run(); }}>{toastAction.label}</button>}<button onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
+      {lasting && <div role="alert" className="toast lasting">{lasting}<button onClick={() => setLasting('')} aria-label="Dismiss">×</button></div>}
+    </div>}
     <Dialog title={t('confirm')} open={question !== null} close={() => answer(false)} describedBy="question-text">{question && <><p id="question-text">{question.message}</p><div className="question-actions"><button data-first className="ribbon-small-button" onClick={() => answer(false)}>{t('cancel')}</button><button className="primary" onClick={() => answer(true)}>{t(question.action)}</button></div></>}</Dialog>
     <Dialog title={t('new')} open={modal === 'new'} close={() => setModal('')}><form {...newForm.form}><label>{t('name')}<input required maxLength={120} value={newName} onChange={e => setNewName(e.target.value)}/></label><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><div className="presets">{[[1200, 800], [1920, 1080], [1024, 1024], [800, 600]].map(([w, h]) => <button type="button" key={w} onClick={() => { setNewWidth(w); setNewHeight(h); }}>{w} × {h}</button>)}</div><label>{t('background')}<select value={newBackground} onChange={e => setNewBackground(e.target.value)}><option value="#ffffff">{t('white')}</option><option value="transparent">{t('transparent')}</option></select></label><button className="primary" {...newForm.submit}>{t('create')}</button></form></Dialog>
     <Dialog title={t('resize')} open={modal === 'resize'} close={() => setModal('')}><form {...resizeForm.form}><div className="form-row"><label>{t('width')}<input required type="number" min="1" max="4096" value={newWidth} onChange={e => setNewWidth(+e.target.value)}/></label><label>{t('height')}<input required type="number" min="1" max="4096" value={newHeight} onChange={e => setNewHeight(+e.target.value)}/></label></div><button className="primary" {...resizeForm.submit}>{t('apply')}</button></form></Dialog>
@@ -1447,6 +1456,6 @@ export default function App() {
     <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.empty ? t('nothingYet') : `${chosen.width} × ${chosen.height} px`}</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
     <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>
     <HuisstijlDialog open={modal === 'huisstijl'} close={() => setModal('')} style={houseStyle} onChange={chooseHouseStyle} language={language} t={t}/>
-    {agentHere && modal === 'ai' && <Suspense fallback={null}><AiDialog open close={() => setModal('')} t={t}/></Suspense>}
+    {agentHere && aiOpened && <Suspense fallback={null}><AiDialog open={modal === 'ai'} close={() => setModal('')} t={t} language={language}/></Suspense>}
   </div>;
 }

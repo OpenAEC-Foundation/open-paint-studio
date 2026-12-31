@@ -7,10 +7,10 @@
 .ai-settings { margin: 0; padding: 0; border: 0; min-width: 0; }
 .ai-settings:disabled { opacity: .7; }
 .ai-launcher { margin: 0 0 10px; color: var(--oa-text-secondary); }
-.ai-allow { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; }
+.dialog-body .ai-allow { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0 0 14px; }
 .ai-details dd { min-width: 0; }
-.ai-folder { display: flex; align-items: center; gap: 8px; }
-.ai-folder span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ai-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.ai-folder span { flex: 1 1 100%; min-width: 0; overflow-wrap: break-word; }
 .dialog-body .ai-error { color: var(--oa-error); }
 .ai-folder button { flex: none; }
 .ai-recent { margin-top: 14px; border-top: 1px solid var(--oa-border); padding-top: 10px; }

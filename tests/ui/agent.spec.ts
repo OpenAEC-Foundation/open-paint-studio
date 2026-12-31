@@ -13,7 +13,7 @@ const dialog = (page: Page) => page.getByRole('dialog', { name: 'Verbinden met A
 const background = (page: Page) => page.locator('.paint-ribbon select[aria-label="Achtergrond"]');
 
 type Call = { command: string; args: Record<string, unknown> };
-type Mock = { calls: Call[]; handlers: Record<string, number>; info: unknown; infoFail?: string; settingsFail?: string };
+type Mock = { calls: Call[]; handlers: Record<string, number>; info: unknown; infoFail?: string; settingsFail?: string; settingsDelay?: number };
 const info = (launcher = false) => ({ settings: { allow: true, whenAppClosed: 'launch', readFolder: '', writeFolder: '' }, launcher, connect: 'paint-cli connect', json: '{"mcpServers": {}}' });
 
 /** The desktop app, with the link for assistants answered in the page itself. */
@@ -29,7 +29,7 @@ async function desktop(page: Page, start: Partial<Mock> = {}) {
         switch (command) {
           case 'plugin:event|listen': mock.handlers[args.event as string] = args.handler as number; return next++;
           case 'agent_info': if (mock.infoFail) throw mock.infoFail; return mock.info;
-          case 'agent_settings': if (mock.settingsFail) throw mock.settingsFail; return null;
+          case 'agent_settings': if (mock.settingsDelay) await new Promise(resolve => setTimeout(resolve, mock.settingsDelay)); if (mock.settingsFail) throw mock.settingsFail; return null;
           case 'launch_file': return null;
           case 'huisstijl_status': case 'huisstijl_logo': return null;
           default: return null;
@@ -208,6 +208,25 @@ test.describe('desktop app', () => {
     await dialog(page).getByLabel('Als Paint dicht is').selectOption('headless');
     await expect.poll(async () => (await argsOf(page, 'agent_settings')).at(-1)).toEqual({ settings: { allow: false, whenAppClosed: 'headless', readFolder: '', writeFolder: '' } });
     await page.keyboard.press('Escape'); await expect(dialog(page)).toHaveCount(0);
+    // The focus goes back to the AI button, as with the other windows; opened again, it starts at the first field.
+    await expect(aiButton(page)).toBeFocused();
+    await page.keyboard.press('Enter'); await expect(dialog(page)).toBeVisible();
+    await expect(dialog(page).getByLabel('AI-assistenten mogen Paint gebruiken')).toBeFocused();
+  });
+
+  test('Verbinden met AI: a choice shows at once; one made while saving is saved after it; a failed save puts back what is saved', async ({ page }) => {
+    await desktop(page, { settingsDelay: 600 });
+    await aiButton(page).click();
+    const allow = dialog(page).getByLabel('AI-assistenten mogen Paint gebruiken'), closed = dialog(page).getByLabel('Als Paint dicht is');
+    await allow.click(); await expect(allow).not.toBeChecked();
+    await closed.selectOption('headless'); await expect(closed).toHaveValue('headless');
+    await expect.poll(async () => (await argsOf(page, 'agent_settings')).at(-1), { timeout: 5000 }).toEqual({ settings: { allow: false, whenAppClosed: 'headless', readFolder: '', writeFolder: '' } });
+    expect((await argsOf(page, 'agent_settings')).length).toBe(2);
+    await page.waitForTimeout(800); // until that save is done
+    await page.evaluate(() => { (window as unknown as { agentMock: Mock }).agentMock.settingsFail = 'The disk is full.'; });
+    await allow.click(); await expect(allow).toBeChecked();
+    await expect(dialog(page).getByRole('alert')).toContainText('Niet opgeslagen: The disk is full.');
+    await expect(allow).not.toBeChecked(); await expect(closed).toHaveValue('headless');
   });
 
   test('Verbinden met AI: what assistants did, and the way back to Documenten', async ({ page }) => {
@@ -219,6 +238,8 @@ test.describe('desktop app', () => {
     await expect(recent.locator('li')).toHaveCount(2);
     await expect(recent.locator('li').first()).toContainText('file.open //attacker/share/plan.ifcx · geweigerd');
     await expect(recent.locator('li').nth(1)).toContainText('canvas.background');
+    // The time as the app speaks: 24 h, without seconds.
+    await expect(recent.locator('time').first()).toHaveText(/^\d\d:\d\d$/);
     await expect(dialog(page)).toContainText('D:\\Tekeningen');
     await dialog(page).getByRole('button', { name: 'Terug naar Documenten' }).click();
     await expect.poll(async () => (await argsOf(page, 'agent_settings')).at(-1)).toEqual({ settings: { allow: true, whenAppClosed: 'launch', readFolder: '', writeFolder: '' } });
@@ -280,10 +301,7 @@ test.describe('the person stays in charge', () => {
     await expect.poll(async () => (await left()).objects[0].bounds.x).toBeCloseTo(before, 0);
   });
 
-  // TODO(#22): an assistant puts in the text the person is still typing (App.tsx:635, before → applyText), and what the person
-  // types next is taken as keys of the tools: "brec" picks the brush, rectangle, eraser and crop. Remove test.fail once fixed.
   test('while the person types a text an assistant does not take the field away', async ({ page }) => {
-    test.fail();
     await desktop(page);
     await page.getByRole('button', { name: 'Tekst', exact: true }).click(); await page.getByLabel('Drawing surface', { exact: true }).click({ position: { x: 80, y: 80 } });
     const field = page.getByLabel('Tekstinhoud', { exact: true });
@@ -369,6 +387,11 @@ test.describe('the person stays in charge', () => {
     await expect(page.locator('.document-tab.active')).toContainText('plan (assistent)'); await expect(items(page)).toHaveCount(3);
     const lasting = page.locator('.toast.lasting');
     await expect(lasting).toContainText('Zijn werk staat in een eigen tabblad, zonder bestand: plan (assistent)');
+    // It covers no control: over the lower edge of the canvas, above the status bar, beside the inspector.
+    const box = (await lasting.boundingBox())!, below = async (selector: string) => (await page.locator(selector).boundingBox())!;
+    const [canvas, status, inspector] = await Promise.all(['.canvas-workspace', '.statusbar', '.inspector'].map(below));
+    expect(box.y).toBeGreaterThan(canvas.y); expect(box.y + box.height).toBeLessThanOrEqual(status.y);
+    expect(box.x).toBeGreaterThanOrEqual(canvas.x); expect(box.x + box.width).toBeLessThanOrEqual(inspector.x);
     // The tab of the person is as they left it.
     await tabs(page).first().locator('.tab-select').click(); await expect(items(page)).toHaveCount(2);
     // It stays until the person closes it.
@@ -417,9 +440,7 @@ test.describe('the person stays in charge', () => {
     await expect(items(page)).toHaveCount(0); await expect(background(page)).toHaveValue('#00ff00');
   });
 
-  // TODO(#22): the sign goes off (paintAgent.ts:153, doing(null)) before the answer is sent (:156), and the window only waits for
-  // the sign (App.tsx:1283): it may close before the answer went back. In the production build it does so every time.
-  test.fixme('closing the window while an assistant works waits for its answer, at most 5 s', async ({ page }) => {
+  test('closing the window while an assistant works waits for its answer, at most 5 s', async ({ page }) => {
     await desktop(page);
     // It finishes: the answer goes back first, then the window closes.
     await page.locator('.ribbon-tools').getByRole('button', { name: 'Lijn', exact: true }).click();

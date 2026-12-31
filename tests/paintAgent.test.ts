@@ -293,3 +293,13 @@ test('document.continue with a network path: the own file of the person goes on,
   // No room for it: refused, and the session without a window keeps the work.
   assert.throws(() => continueStep({ path: share, chosen: false, now: 'drawn', saved: '' }, [{ ...tab, id: '2', path: null }], front, 1, risk), /Paint has 1 drawings open, so nothing was taken over/);
 });
+
+test('the sign goes off only after the answer went back: a window that closes waits for the sign', async () => {
+  const { link, window, ask } = fake();
+  const order: string[] = [];
+  const stop = await startPaintAgent(() => ({ ...window, doing: command => { order.push(`doing ${command}`); } }), { ...link, invoke: async (command, args) => { if (command === 'agent_reply') order.push('reply'); return link.invoke(command, args); } });
+  await ask({ ticket: 1, command: 'canvas.flip', params: {} });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(order, ['doing canvas.flip', 'reply', 'doing null']);
+  stop();
+});

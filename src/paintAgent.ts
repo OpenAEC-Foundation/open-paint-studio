@@ -270,8 +270,6 @@ async function obey(to: Link, window: () => AgentWindow, { ticket, command, para
     }
   } catch (error) {
     answer = { ok: null, error: said(error) };
-  } finally {
-    if (shown && !stillRuns) try { window().doing(null); } catch { /* the sign only */ }
   }
   remember(command, given, answer.ok, answer.error);
   try {
@@ -279,6 +277,9 @@ async function obey(to: Link, window: () => AgentWindow, { ticket, command, para
   } catch (error) {
     // Such as an answer that is no JSON. Without one the assistant would wait in vain, and a hand-over would count as taken.
     await to.invoke('agent_reply', { ticket, ok: null, error: `Paint could not send its answer: ${said(error)}` }).catch(() => {});
+  } finally {
+    // Only after the answer went back: a window that closes waits for the sign (App.tsx).
+    if (shown && !stillRuns) try { window().doing(null); } catch { /* the sign only */ }
   }
 }
 
