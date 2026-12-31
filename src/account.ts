@@ -5,16 +5,16 @@ import { call, onDesktop } from './huisstijl';
 import type { Label } from './labels';
 
 export interface Environment { host: string; soort?: string | null }
-export interface Account { signedIn: boolean; name: string; email: string; environments: Environment[] }
+export interface Account { signedIn: boolean; name: string; email: string; environments: Environment[]; /** Only until Paint closes: the credential store has no room for it. */ untilClosed?: boolean }
 export const SIGNED_OUT: Account = { signedIn: false, name: '', email: '', environments: [] };
 
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 /** The account from what the Rust side returns. Anything missing or wrong is left out, never thrown. */
 export function accountOf(value: unknown): Account {
-  const found = value as { signedIn?: unknown; name?: unknown; email?: unknown; environments?: unknown } | null | undefined;
+  const found = value as { signedIn?: unknown; name?: unknown; email?: unknown; environments?: unknown; untilClosed?: unknown } | null | undefined;
   if (!found || found.signedIn !== true) return SIGNED_OUT;
   const environments = (Array.isArray(found.environments) ? found.environments : []).filter((e): e is Environment => !!e && !!text((e as Environment).host));
-  return { signedIn: true, name: text(found.name), email: text(found.email), environments };
+  return { signedIn: true, name: text(found.name), email: text(found.email), environments, ...found.untilClosed === true ? { untilClosed: true } : {} };
 }
 
 /** Who is signed in on this computer; nobody when that cannot be read. */

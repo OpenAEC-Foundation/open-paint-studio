@@ -32,6 +32,8 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
     loadTradeNames(host).then(found => {
       if (mine !== turn.current) return;
       setNames(found); setTradeName(firstTradeName(found, chosen.current.tradeName));
+      // Asking may have renewed the sign-in, and the new one may not fit in the credential store.
+      void loadAccount().then(next => { if (mine === turn.current) setAccount(next); });
     }, e => { if (mine === turn.current) failed(e); });
   }, [open, host]);
 
@@ -56,6 +58,7 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
       : !account.signedIn ? <div className="huisstijl-row"><p>{t('huisstijlSignInText')}</p><button className="ribbon-small-button" disabled={busy} onClick={() => void enter()}>{t('signIn')}</button></div>
       : <>
         <div className="huisstijl-row"><p>{t('signedInAs').replace('{name}', () => account.name || account.email || 'OpenAEC')}</p><button className="ribbon-small-button" disabled={busy} title={t('signedInHint')} onClick={() => void leave()}>{t('signOut')}</button></div>
+        {account.untilClosed && <p role="note">{t('signedInUntilClosed')}</p>}
         {account.environments.length === 0 ? <p>{t('huisstijlNoEnvironments')}</p> : <>
           <div className="form-row">
             <label>{t('huisstijlEnvironment')}<select value={host} disabled={busy} onChange={event => setHost(event.target.value)}>{account.environments.map(e => <option key={e.host} value={e.host}>{e.host}</option>)}</select></label>

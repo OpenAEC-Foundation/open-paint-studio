@@ -17,6 +17,8 @@ async function desktop(answer: (command: string) => unknown, run: (calls: { comm
 test('the account keeps what the screen shows, and never throws', () => {
   assert.deepEqual(accountOf(sam), { signedIn: true, name: 'Sam', email: 'sam@example.com', environments: [{ host: 'voorbeeld', soort: 'Lid' }] });
   assert.deepEqual(accountOf({ signedIn: true, name: null, environments: [null, {}, { host: ' ' }, { host: 'a' }] }), { signedIn: true, name: '', email: '', environments: [{ host: 'a' }] });
+  // It did not fit in the credential store: the screen says so.
+  assert.equal(accountOf({ ...sam, untilClosed: true }).untilClosed, true); assert.equal(accountOf({ ...sam, untilClosed: false }).untilClosed, undefined);
   for (const nobody of [null, undefined, 1, 'x', {}, { signedIn: false, name: 'Sam' }, { signedIn: 'yes' }]) assert.equal(accountOf(nobody), SIGNED_OUT);
 });
 
