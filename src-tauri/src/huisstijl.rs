@@ -30,15 +30,21 @@ fn open(root: &Path, path: &Path, allowed: impl Fn(&Path) -> bool) -> Result<Ins
 
 /// The address of an environment, or None when `host` is not a plain name: labels of letters, digits and `-` with dots
 /// between them. It also becomes the name of a folder, so nothing that could be a path (`..`, a slash of either kind) or
-/// another address. This computer itself, with a port, only for a cloud that runs without https too (development, tests).
+/// another address: no names of devices of Windows (`con`, also as `con.example`), no IP address. Capitals make no difference
+/// for a host. This computer itself, with a port, only for a cloud that runs without https too (development, tests).
 fn address(config: &Config, host: &str, token: String) -> Option<Source> {
-    let plain = |name: &str| name.len() <= 253 && name.split('.').all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
-    let (name, port) = host.split_once(':').map_or((host, None), |(name, port)| (name, Some(port)));
+    let host = host.to_ascii_lowercase();
+    let device = |label: &str| matches!(label, "con" | "prn" | "aux" | "nul") || label.len() == 4 && (label.starts_with("com") || label.starts_with("lpt")) && label.ends_with(|c: char| c.is_ascii_digit());
+    // A host that ends in a number is read as an IP address, also `127.1` and `10.0.0.0x1`. A short name lives under the cloud.
+    let number = |label: &str| label.chars().all(|c| c.is_ascii_digit()) || label.strip_prefix("0x").is_some_and(|n| n.chars().all(|c| c.is_ascii_hexdigit()));
+    let ip = |name: &str| name.rsplit_once('.').is_some_and(|(_, last)| number(last));
+    let plain = |name: &str| name.len() <= 253 && !ip(name) && !name.split('.').any(device) && name.split('.').all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    let (name, port) = host.split_once(':').map_or((host.as_str(), None), |(name, port)| (name, Some(port)));
     if matches!(name, "localhost" | "127.0.0.1") {
         let fine = config.cloud.starts_with("http://") && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n.to_string() == p));
         return fine.then(|| Source::new(&format!("http://{host}"), token));
     }
-    (port.is_none() && plain(name)).then(|| Source::for_environment(host, &config.cloud, token))
+    (port.is_none() && plain(name)).then(|| Source::for_environment(name, &config.cloud, token))
 }
 
 /// The environment `host` with the token of the user. Only one of their own environments, as the token itself names them:
@@ -385,14 +391,16 @@ pub(crate) mod tests {
             for wrong in [
                 "", ".", "..", "a..b", ".example", "bouw.example.", r"a\..\..\x.y", r"..\x", "a/../../x.y", "a/b", r"C:\x", "C:x", "bouw.example:443", "bouw:8000", "bouw.example@evil.example",
                 "bouw.example?x", "bouw.example#x", "bouw example", "bouw.example\n", "%2e%2e", "b\u{f6}uw.example", "http://bouw.example", "https://bouw.example", "[::1]", "localhost:", "localhost:x", "localhost:80/x", "localhost:99999", "127.0.0.1:80:80",
+                "con", "NUL", "aux.example", "bouw.prn.example", "com1", "LPT9.example", "10.0.0.1", "169.254.169.254", "127.1", "127.0.0.2", "10.0.0.0x1", "0x7f.0x1",
             ] {
                 assert_eq!(ask(wrong).unwrap_err(), "not_your_environment", "{wrong}");
             }
-            for good in ["voorbeeld", "3bm", "bouw-noord.example"] {
+            for good in ["voorbeeld", "3bm", "2025", "bouw-noord.example", "console", "com10", "lpt.example", "3bm.example", "10.0.0.1.example"] {
                 let host = ask(good).unwrap().host();
                 assert_eq!(root.join(&host).parent(), Some(root.as_path()), "{host}");
                 assert_eq!(root.join(&host).components().count(), root.components().count() + 1, "{host}");
             }
+            assert_eq!(ask("Bouw.Example").unwrap().base, "https://bouw.example");
             for loopback in ["localhost:8001", "127.0.0.1:8001", "localhost"] {
                 assert_eq!(ask(loopback).map(|s| s.base).ok(), dev.then(|| format!("http://{loopback}")), "{loopback}");
             }
