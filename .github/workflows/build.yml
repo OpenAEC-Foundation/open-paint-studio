@@ -79,6 +79,7 @@ jobs:
       - name: Bring back the V8 library of paint-cli
         shell: bash
         run: |
+          [ -d src-tauri/target ] || exit 0 # no cache: cargo gets it by itself
           find src-tauri/target -mindepth 2 -maxdepth 3 -type d -name build 2>/dev/null | while IFS= read -r build; do
             profile="$(dirname "$build")"
             if [ -z "$(find "$build/gn_out" "$profile/gn_out" -name '*rusty_v8*' 2>/dev/null | head -n 1)" ]; then
