@@ -16,6 +16,13 @@ Verified with generated fixtures: PNG, JPEG, WebP, BMP, TIFF, GIF, PSD, ICO, TGA
 - The working image uses 8-bit RGBA; HDR/deep-color/channel structures are not retained.
 - Embedded project images use PNG and retain alpha. JPEG export composites transparent regions onto white; PNG/WebP retain alpha.
 
+### Without a window
+
+The program without a window (`paint-cli`, issue #22) has no browser to draw with. It carries CanvasKit, which is Skia, the library that Chrome draws with, and starts it when a command needs pixels or the width of a text. Shapes, strokes, erasers and fills are the same pixels as in Chrome. There are two differences:
+
+- **Fonts.** The app draws text with the fonts of the computer. The program always has Liberation Sans, Serif and Mono, whose letters are as wide as those of Arial, Times New Roman and Courier New, so a text can look slightly different from the app. The same drawing gives the same picture on every computer. Characters that Liberation does not have, such as emoji and Chinese, are drawn as an empty box.
+- **Formats.** It opens PNG, JPEG, WebP, GIF and BMP, with the limits and the camera orientation above. Other formats need the app. A file that is damaged or cut off is refused; the app sometimes shows the part that is there.
+
 ## Vector retention
 
 **Keep vector objects** is on by default. Shapes, brush paths and text remain separate operations while editing and in the local draft. Choose **Select objects (V)** to move an object, pull a corner, a side or the end of a line to change it (rectangles and ellipses keep their line thickness), or apply color/size/style from Properties. Delete removes the selected object. Choose Text and click existing text to edit its content directly on the canvas. Ctrl+Enter applies text.

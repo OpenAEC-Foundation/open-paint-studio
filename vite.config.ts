@@ -12,12 +12,23 @@ function toolManifest(): Plugin {
   };
 }
 
+/** The renderer of the program without a window (src/headless) is over 9 MB; the page has a canvas. Importing src/module/module.ts takes it along. */
+function withoutHeadless(): Plugin {
+  return {
+    name: 'paint-without-headless',
+    apply: 'build',
+    moduleParsed({ id }) {
+      if (/[\\/](canvaskit-wasm|src[\\/]headless|src[\\/]module[\\/]module\.ts)/.test(id)) this.error(`${id} is only for the program without a window. Import src/module/commands.ts instead.`);
+    },
+  };
+}
+
 // `vite build --mode platform` builds the browser tool for the SuperCloud workplace: relative addresses, so the same
 // bundle runs under /werkplek/app/paint/ on every customer site, and no desktop or network features.
 export default defineConfig(({ mode }) => {
   const platform = mode === 'platform';
   return {
-    plugins: [react(), ...(platform ? [toolManifest()] : [])],
+    plugins: [react(), withoutHeadless(), ...(platform ? [toolManifest()] : [])],
     base: platform ? './' : '/',
     define: { __OPENAEC_PLATFORM__: JSON.stringify(platform) },
     build: platform ? { outDir: 'dist-platform', emptyOutDir: true } : {},
