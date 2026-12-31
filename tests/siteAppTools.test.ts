@@ -225,6 +225,17 @@ test('the tools run the commands of the module, and keep their own refusals', as
     [{ soort: 'tekst', tekst: 'a' }, /^Error: ongeldige_argumenten: vormen\.0\.op ontbreekt voor tekst$/],
     [{ soort: 'penseel' }, /^Error: ongeldige_argumenten: vormen\.0\.punten ontbreekt voor penseel$/],
   ] as const) await assert.rejects(app.run('paint_tekenen', { vormen: [vorm] }), error);
+  // A coordinate beyond ±8192 is named by its place again: the shape and the Dutch field.
+  const line = { soort: 'lijn', van: { x: 1, y: 1 }, naar: { x: 5, y: 5 } };
+  for (const [vormen, error] of [
+    [[{ soort: 'rechthoek', van: { x: 9000, y: 1 }, naar: { x: 5, y: 5 } }], /^Error: ongeldige_argumenten: vormen\.0\.van\.x is at most 8192$/],
+    [[line, { ...line, naar: { x: 5, y: -9000 } }], /^Error: ongeldige_argumenten: vormen\.1\.naar\.y is at least -8192$/],
+    [[line, { soort: 'tekst', tekst: 'a', op: { x: 1, y: 9000 } }], /^Error: ongeldige_argumenten: vormen\.1\.op\.y is at most 8192$/],
+    [[{ soort: 'penseel', punten: [{ x: 1, y: 1 }, { x: -9000, y: 1 }] }], /^Error: ongeldige_argumenten: vormen\.0\.punten\.1\.x is at least -8192$/],
+  ] as const) await assert.rejects(app.run('paint_tekenen', { vormen }), error);
+  await assert.rejects(app.run('paint_laag_wijzigen', { index: 0, verschuif: { x: 9000, y: 0 } }), /^Error: ongeldige_argumenten: verschuif\.x is at most 8192$/);
+  await assert.rejects(app.run('paint_laag_wijzigen', { index: 1, verschuif: { x: 0, y: -9000 } }), /^Error: ongeldige_argumenten: verschuif\.y is at least -8192$/);
+  assert.equal(state.past.length, steps + 1, 'a refusal is no undo step');
   assert.equal(state.doc, before, 'a refusal changes nothing');
   const full = { ...newDocument(16, 16), operations: Array.from({ length: 2000 }, () => ({ type: 'brush' as const, points: [{ x: 1, y: 1 }], color: '#000000', size: 1, opacity: 1 })) };
   await assert.rejects(setup(full).app.run('paint_tekenen', { vormen: [{ soort: 'penseel', punten: [{ x: 2, y: 2 }] }] }), /^Error: te_veel_lagen: maximaal 2000$/);

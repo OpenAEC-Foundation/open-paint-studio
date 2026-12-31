@@ -141,6 +141,21 @@ type Codes = [RegExp, (found: RegExpExecArray) => string][];
 const always: Codes = [[/the result is not a drawing the app can keep \(.*?: (.*)\)\.$/, found => `ongeldig_resultaat: ${found[1]}`]];
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const noLayer = (doc: PaintDocument): Codes => [[/there is no object (\d+);/, found => `laag_bestaat_niet: index ${found[1]}, er zijn ${doc.operations.length} lagen`]];
+/** A coordinate beyond ±8192: the module names the field, these tools always named the place too (vormen.0.van.x, verschuif.x). */
+const beyond = (bound: string, limit: string) => (point?: { x: number; y: number }, axis?: string) =>
+  point !== undefined && (bound === 'most' ? point[axis as 'x' | 'y'] > Number(limit) : point[axis as 'x' | 'y'] < Number(limit));
+function farShapes(shapes: Params[]): Codes {
+  return [[/^draw\.shapes: shapes: (\w+): ([xy]) (is at (most|least) (-?\d+))\.$/, ([, field, axis, text, bound, limit]) => {
+    const far = beyond(bound, limit);
+    for (const [i, shape] of shapes.entries()) {
+      const value = shape[field] as { x: number; y: number } | { x: number; y: number }[] | undefined;
+      const j = Array.isArray(value) ? value.findIndex(point => far(point, axis)) : far(value, axis) ? 0 : -1;
+      if (j >= 0) return `ongeldige_argumenten: vormen.${i}.${fields[field] ?? field}${Array.isArray(value) ? `.${j}` : ''}.${axis} ${text}`;
+    }
+    return `ongeldige_argumenten: vormen ${fields[field] ?? field}.${axis} ${text}`;
+  }]];
+}
+const farMove: Codes = [[/^object\.update: move: ([xy]) (is at (?:most|least) -?\d+)\.$/, found => `ongeldige_argumenten: verschuif.${found[1]} ${found[2]}`]];
 
 /** One layer of paint_lagen, from a line of object.list. */
 function layer(row: Record<string, unknown>) {
@@ -171,7 +186,8 @@ function toShape(input: z.infer<typeof shape>): Params {
 export function createSiteAppTools(host: PaintHost): SiteAppTools {
   /** A command of the module (src/module/module.ts) on the drawing of the editor, with the style of its tool. */
   const command = async (id: string, params: Params, codes: Codes = []): Promise<Result> => {
-    try { checkParams(id, params); } catch (error) { throw new Error(`ongeldige_argumenten: ${message(error)}`); }
+    const dutch = (error: unknown) => { for (const [pattern, say] of [...codes, ...always]) { const found = pattern.exec(message(error)); if (found) return new Error(say(found)); } };
+    try { checkParams(id, params); } catch (error) { throw dutch(error) ?? new Error(`ongeldige_argumenten: ${message(error)}`); }
     const doc = host.document(), settings = host.settings();
     try {
       return await apply(id, params, doc, {
@@ -179,8 +195,7 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
         style: { color: settings.color, size: settings.size, opacity: settings.opacity, filled: settings.filled, font: 'sans-serif', bold: false },
       });
     } catch (error) {
-      for (const [pattern, dutch] of [...codes, ...always]) { const found = pattern.exec(message(error)); if (found) throw new Error(dutch(found)); }
-      throw error;
+      throw dutch(error) ?? error;
     }
   };
   const summary = async () => {
@@ -206,11 +221,11 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       const { total, objects } = (await command('object.list', { from: van, count: aantal })).value as { total: number; objects: Record<string, unknown>[] };
       return { totaal: total, van, lagen: objects.map(layer) };
     },
-    paint_tekenen: ({ vormen }) => change('draw.shapes', { shapes: vormen.map(toShape) }, [
+    paint_tekenen: ({ vormen }) => { const shapes = vormen.map(toShape); return change('draw.shapes', { shapes }, [...farShapes(shapes),
       [/shapes\[(\d+)\]\.(\w+) is missing;/, found => `ongeldige_argumenten: vormen.${found[1]}.${fields[found[2]] ?? found[2]} ontbreekt voor ${vormen[Number(found[1])].soort}`],
       [/^draw\.shapes: shapes\[(\d+)\]\.(\S*): (.*)$/, found => `ongeldige_argumenten: vormen.${found[1]}.${found[2]} ${found[3]}`],
       [/holds at most 2000 objects/, () => 'te_veel_lagen: maximaal 2000'],
-    ]),
+    ]); },
     paint_laag_wijzigen: ({ index: i, kleur, dikte, dekking, gevuld, tekst, verschuif }) => {
       const doc = host.document();
       if (i >= doc.operations.length) throw new Error(`laag_bestaat_niet: index ${i}, er zijn ${doc.operations.length} lagen`);
@@ -218,7 +233,7 @@ export function createSiteAppTools(host: PaintHost): SiteAppTools {
       if ([kleur, dikte, dekking, gevuld, tekst, verschuif].every(value => value === undefined)) return save(doc);
       const params: Params = { index: i };
       for (const [name, value] of [['color', kleur], ['size', dikte], ['opacity', dekking], ['filled', gevuld], ['text', tekst], ['move', verschuif]] as const) if (value !== undefined) params[name] = value;
-      return change('object.update', params, [...noLayer(doc),
+      return change('object.update', params, [...noLayer(doc), ...farMove,
         [/(\w+) does not go with object \d+/, found => `niet_voor_deze_laag: ${fields[found[1]] ?? found[1]} kan niet bij een ${typeNames[doc.operations[i].type]}`]]);
     },
     paint_laag_verwijderen: ({ indices }) => change('object.delete', { indices }, noLayer(host.document())),
