@@ -434,6 +434,8 @@ test('provide: with a renderer the file has its picture, and what needs pixels w
     assert.equal(await runInFront('image.crop', { x: 200, y: 150, width: 200, height: 100 }), null); // through the rectangle
     assert.deepEqual([currentDocument().width, currentDocument().height], [200, 100]);
     assert.deepEqual(await pixel(currentDocument(), 50, 25), [37, 99, 235, 255]);
+    assert.equal(readIfcxText(await write('ifcx')).uri, undefined, 'a step for undo has no picture');
+    await runInFront('canvas.forFile', {});
     const file = readIfcxText(await write('ifcx'));
     assert.match(file.uri ?? '', /^data:image\/png;base64,/);
     assert.deepEqual([file.width, file.height], [200, 100]);
@@ -478,7 +480,8 @@ test('without a window: write, open and write again gives the same text, to the 
         create();
         await open(once, 'ifcx');
         assert.equal(await write('ifcx'), once, `${name}, ${renderer ? 'with' : 'without'} a renderer`);
-        if (renderer) assert.match(readIfcxText(once).uri ?? '', /^data:image\/png;base64,/);
+        // The picture of the file comes along while it is still right.
+        assert.equal(readIfcxText(once).uri, renderer && readIfcxText(file).uri);
       } finally { provide({ render: undefined }); }
     }
   }
@@ -603,31 +606,60 @@ test('canvas.new: file.new with its sizes, for the session alone', async () => {
   assert.equal(currentDocument(), before, 'a refusal changes nothing');
 });
 
-test('the picture of the whole is made once per drawing: undo, redo and saving again render nothing', async () => {
+test('only a write for a file renders the picture of the whole, once per drawing; a step for undo has the one of the file', async () => {
   let renders = 0;
   provide({ render: async doc => { renders++; return render(doc); } });
   try {
+    const counted = async (forFile: boolean) => {
+      if (forFile) await runInFront('canvas.forFile', {});
+      renders = 0;
+      const text = await write('ifcx');
+      return { text, renders, picture: readIfcxText(text).uri !== undefined };
+    };
     create();
-    const counted = async (work: () => Promise<string>) => { renders = 0; const text = await work(); return { text, renders }; };
-    const empty = await counted(() => write('ifcx'));
-    assert.equal(empty.renders, 1);
     await runInFront('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 20 }, color: '#dc2626', filled: true }] });
-    const drawn = await counted(() => write('ifcx'));
-    assert.equal(drawn.renders, 1);
-    assert.deepEqual(await counted(() => write('ifcx')), { text: drawn.text, renders: 0 }, 'saving again');
-    await open(empty.text, 'ifcx'); // undo, as the session does it
-    assert.deepEqual(await counted(() => write('ifcx')), { text: empty.text, renders: 0 });
-    await open(drawn.text, 'ifcx'); // redo
-    assert.deepEqual(await counted(() => write('ifcx')), { text: drawn.text, renders: 0 });
-    // A file with a picture: the one in it is that of its drawing, as the app takes it (project.ts).
-    const saved = (await projectText(withIds(await drawing()), null, render, async () => { throw new Error('nothing to merge'); })).text;
-    await open(saved, 'ifcx');
-    assert.deepEqual(await counted(() => write('ifcx')), { text: saved, renders: 0 });
+    const step = await counted(false);
+    assert.deepEqual([step.renders, step.picture], [0, false], 'a step for undo renders nothing');
+    const saved = await counted(true);
+    assert.deepEqual([saved.renders, saved.picture], [1, true]);
+    assert.deepEqual(await counted(true), { ...saved, renders: 0 }, 'saving again renders nothing');
+    assert.deepEqual(await counted(false), step, 'and the step stays the same text: the session sees nothing changed');
+    // A file with a picture: that one is the picture of its drawing, as the app takes it (project.ts).
+    const file = (await projectText(withIds(await drawing()), null, render, async () => { throw new Error('nothing to merge'); })).text;
+    await open(file, 'ifcx');
+    const opened = await counted(false);
+    assert.deepEqual([opened.text, opened.renders], [file, 0], 'the base and the step of an opened file: as it was, nothing rendered');
+    assert.deepEqual(await counted(true), opened, 'saved unchanged: the same text, so not one byte of the file changes');
+    await runInFront('canvas.background', { color: '#000000' });
+    assert.deepEqual([(await counted(false)).picture, (await counted(true)).renders], [false, 1], 'changed: the picture of the file is not right any more');
+    await open(opened.text, 'ifcx'); // undo, as the session does it: the text it kept
+    assert.deepEqual(await counted(false), opened);
     // Only a few are kept: memory stays small.
-    for (const color of ['#000001', '#000002', '#000003']) { await runInFront('canvas.background', { color }); await write('ifcx'); }
-    await open(empty.text, 'ifcx');
-    assert.deepEqual(await counted(() => write('ifcx')), { text: empty.text, renders: 0 }, 'learnt again from the text the session keeps');
-    await open(JSON.stringify({ ...JSON.parse(drawn.text), data: JSON.parse(drawn.text).data.filter((node: { path: string }) => node.path !== places.image) }), 'ifcx');
-    assert.deepEqual(await counted(() => write('ifcx')), { text: drawn.text, renders: 1 }, 'a text without a picture: it is made again, the same');
+    for (const color of ['#000001', '#000002', '#000003', '#000004']) { await runInFront('canvas.background', { color }); await counted(true); }
+    await open(step.text, 'ifcx');
+    assert.equal((await counted(true)).renders, 1, 'made again');
+    // A write for a file flags only the next write.
+    assert.deepEqual([(await counted(false)).picture, (await counted(false)).renders], [false, 0]);
   } finally { provide({ render: undefined }); }
+});
+
+test('canvas.opening: an image that is opened is named after its file; it counts for the next open only', async () => {
+  const canvas = createCanvas(4, 3), png = `data:;base64,${canvas.toBuffer('image/png').toString('base64')}`;
+  provide({ decode });
+  try {
+    create();
+    await runInFront('canvas.opening', { name: 'Gevel noord' });
+    await open(png, 'png');
+    assert.equal(currentDocument().name, 'Gevel noord');
+    await open(png, 'png');
+    assert.equal(currentDocument().name, 'Untitled');
+    // An .ifcx keeps the name of its drawing, and uses up the name all the same.
+    const text = await write('ifcx');
+    await runInFront('canvas.opening', { name: 'Anders' });
+    await open(text, 'ifcx');
+    assert.equal(currentDocument().name, 'Untitled');
+    await open(png, 'png');
+    assert.equal(currentDocument().name, 'Untitled');
+    assert.ok(!commands.some(command => command.id === 'canvas.opening' || command.id === 'canvas.forFile'));
+  } finally { provide({ decode: undefined }); }
 });
