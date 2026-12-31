@@ -43,26 +43,29 @@ pnpm install --frozen-lockfile
 pnpm dev                 # http://127.0.0.1:3020
 pnpm tauri dev           # native desktop window
 pnpm build               # dist/ + dist-services/
-pnpm test                # renderer, formats, vectors, API, MCP and signing tests
+pnpm test                # renderer, formats, vectors, API service and signing tests
 pnpm exec playwright install chromium
 pnpm test:ui             # browser integration tests
 pnpm tauri build --bundles deb,appimage  # Linux
 ```
 
-Other native targets: `--bundles nsis` on Windows, `--bundles app,dmg` on macOS. Installers are written to `src-tauri/target/release/bundle/`. The API/MCP are separate Node processes and are not automatically started by the desktop installer.
+Other native targets: `--bundles nsis` on Windows, `--bundles app,dmg` on macOS. Installers are written to `src-tauri/target/release/bundle/`, with `paint-cli` next to the app.
 
-## API and MCP
+## Command line, AI assistants and API
+
+The desktop app comes with `paint-cli`: everything a person can do in Paint, with the same commands, from the command line, as an MCP server for an AI assistant, and as an HTTP API for programs on this computer. It runs without Node.
 
 ```sh
-pnpm api                 # loopback only: http://127.0.0.1:47831
-pnpm mcp                 # MCP stdio; normally launched by your MCP host
+paint-cli connect                          # an AI assistant that runs this connects itself to Paint
+paint-cli commands --search rotate         # find a command and its parameters
+paint-cli send canvas.background '{"color": "#fef3c7"}'   # in the drawing that is open in the app
+paint-cli run --in plan.ifcx --cmd 'image.rotate={"direction": "right"}' --out turned.ifcx
+paint-cli serve                            # HTTP on 127.0.0.1 with a key
 ```
 
-The API generates a private token at `.paint-data/token`. Enter this token in **Automation → Connect API**. Send the current image to the API or load an API document by ID. UI changes are exchanged explicitly: this is not live synchronization. Revision checks prevent one client from silently overwriting another's edits.
+An assistant works in the open app like a person at the ribbon: each change is one step that Ctrl+Z takes back, the app waits while you are drawing, and refuses while it asks you something. When Paint is closed, Paint starts (the default), its commands go on without a window, or the assistant is told, as you choose.
 
-After building, the services also run with `node dist-services/services/api.js` and `node dist-services/services/mcp.js` (install production dependencies first).
-
-See [API](docs/API.md), [MCP](docs/MCP.md), and [builds and signing](docs/RELEASING.md).
+The app listens for `paint-cli` on `127.0.0.1` only, with a new token at every start in a file that only your user account can read. **By default assistants may use Paint, and open and save files in your Documents folder.** Change that, or switch it off, under **AI → Connect to AI** in the status bar. See [paint-cli](docs/CLI.md), [privacy](PRIVACY.md) and [builds and signing](docs/RELEASING.md).
 
 ## API service
 
