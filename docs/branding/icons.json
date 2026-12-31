@@ -10,114 +10,161 @@
         "size": [
           310,
           310
-        ]
+        ],
+        "sha256": "6b51a3db1db523c4fd353d6658d9f5bef6dffcd962ada330dbfc32bbdfeb4d60"
       },
       {
         "path": "src-tauri/icons/Square71x71Logo.png",
         "size": [
           71,
           71
-        ]
+        ],
+        "sha256": "b1c05a75581cefbb28b64611b07676d77f9df77d252f51b4c6f4dab7a6d56860"
       },
       {
         "path": "src-tauri/icons/icon.png",
         "size": [
           512,
           512
-        ]
+        ],
+        "sha256": "b4063be4375da67e0c048a989ff14217ef8b9a819137e38c17a8e14c59c61cd6"
       },
       {
         "path": "src-tauri/icons/StoreLogo.png",
         "size": [
           50,
           50
-        ]
+        ],
+        "sha256": "02a6314a4b4024329e92f01b8530b66d173cc32b7f88dbab34ac0fd81efb3378"
       },
       {
         "path": "src-tauri/icons/Square142x142Logo.png",
         "size": [
           142,
           142
-        ]
+        ],
+        "sha256": "4b66d0bde8f94246fc96530009ee88a6dc2ce160192a00650e8907e0ce229ada"
       },
       {
         "path": "src-tauri/icons/Square44x44Logo.png",
         "size": [
           44,
           44
-        ]
+        ],
+        "sha256": "4cc92675b3292f629526d02c654a90ccf809bc730fc640856601505cedc19e03"
       },
       {
         "path": "src-tauri/icons/32x32.png",
         "size": [
           32,
           32
-        ]
+        ],
+        "sha256": "63ea214a743b3a08ea4abe3d2e9a149c3d6f4ff71e3aea94bbb603d0d0542b55"
       },
       {
         "path": "src-tauri/icons/Square89x89Logo.png",
         "size": [
           89,
           89
-        ]
+        ],
+        "sha256": "3bc056853580851a26ce2ecf03357bdd738f72845513e00343476206e9b4dea0"
       },
       {
         "path": "src-tauri/icons/Square284x284Logo.png",
         "size": [
           284,
           284
-        ]
+        ],
+        "sha256": "98d7b1bd39ba8d92bae3ee438279069ebe68fe8c63f5af3dc5dd7802abdfc56d"
       },
       {
-        "path": "src-tauri/icons/icon.ico"
+        "path": "src-tauri/icons/icon.ico",
+        "sha256": "591aee1fd6f5c80ce729339927e7e4dc7a424488597ff4b1cde904080079d5be"
       },
       {
-        "path": "src-tauri/icons/icon.icns"
+        "path": "src-tauri/icons/icon.icns",
+        "sha256": "876351324099b47a48316390a7c74b649dd680b5f63d334b1f3e663c5b60ea8a",
+        "note": "The 1024 px entry (ic10, 512x512@2x) is scaled up from the 512 px source: no larger original of the approved logo exists."
       },
       {
         "path": "src-tauri/icons/Square150x150Logo.png",
         "size": [
           150,
           150
-        ]
+        ],
+        "sha256": "df36e607094a6e3a50bcb5f160699468745de4309b0f931a231da7bbeee02b30"
       },
       {
         "path": "src-tauri/icons/128x128.png",
         "size": [
           128,
           128
-        ]
+        ],
+        "sha256": "8c6876464280b6758e901307c1546edd57fa950bed1a7b284e7040773499577b"
       },
       {
         "path": "src-tauri/icons/Square30x30Logo.png",
         "size": [
           30,
           30
-        ]
+        ],
+        "sha256": "117f3498e0f08302903215a52b2e7926d4613e09bacc89b01fbf3cc160ea8980"
       },
       {
         "path": "src-tauri/icons/128x128@2x.png",
         "size": [
           256,
           256
-        ]
+        ],
+        "sha256": "703739d0c2c1edfe151e8fb3802e7a836cfa32d7ee274ee61a511aa7c253b332"
       },
       {
         "path": "src-tauri/icons/Square107x107Logo.png",
         "size": [
           107,
           107
-        ]
+        ],
+        "sha256": "3457b7037fb1f42ac1f7c8f864a5c2c197ef3bb500a1662bf4e175474bd1f34e"
       },
       {
         "path": "src-tauri/icons/64x64.png",
         "size": [
           64,
           64
-        ]
+        ],
+        "sha256": "cf36249011bc101b2711e52da2199689274cb553de79c36270af52d76d614a26"
       },
       {
-        "path": "public/app-icon.svg"
+        "path": "public/app-icon.svg",
+        "sha256": "cfa30c3bdd2cf35642a273f5cf5dc187e6b65e2675a993b51b79dad9ec0d45fb"
+      },
+      {
+        "path": "public/icon-192.png",
+        "size": [
+          192,
+          192
+        ],
+        "generator": "scripts/generate-web-icons.mjs",
+        "sha256": "7a02395dd384c40750cf4cfa16f26aff55ff64e2260257f398a1aecd56009ca9"
+      },
+      {
+        "path": "public/icon-512.png",
+        "size": [
+          512,
+          512
+        ],
+        "generator": "scripts/generate-web-icons.mjs",
+        "sha256": "b4063be4375da67e0c048a989ff14217ef8b9a819137e38c17a8e14c59c61cd6"
+      },
+      {
+        "path": "public/apple-touch-icon.png",
+        "size": [
+          180,
+          180
+        ],
+        "background": "#2A2931",
+        "generator": "scripts/generate-web-icons.mjs",
+        "sha256": "2a3e11e07e6b58e9a1b35b46a28a948c80d1027af2d2db2ce2b33b8f44ad8ad4"
       }
     ]
   }
