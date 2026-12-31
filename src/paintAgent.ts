@@ -8,8 +8,6 @@ import { execute, onCommand, type By, type Params } from './openaec-kit/session'
 
 /** Not in the list, so no assistant gives it: the document that goes on in the app (openaec_command::link::CONTINUE). */
 export const CONTINUE = 'document.continue';
-/** As many tabs as Paint keeps open (App.tsx). */
-export const MAX_TABS = 20;
 /** How long an assistant waits for the answer to a command. The kit waits as long as it takes (link.rs `serve`), but an MCP
  * client gives a call about a minute (route.rs `LAUNCH`): a command that never ends would hold up every one after it. */
 export const ANSWER_WITHIN = 50_000;
@@ -85,6 +83,14 @@ export function tellFront(front: Front): void {
 /** A tab as `continueStep` needs it. `openedText`: the text of its file when it was opened or saved here. */
 export interface OpenTab { id: string; path: string | null; unsaved: boolean; openedText: string | null }
 
+/** Whether two paths are the same file. On Windows without case, the kind of slash and a `\\?\` in front: else one file
+ * opens in two tabs. */
+export function samePath(a: string, b: string): boolean {
+  const plain = (path: string) => path.replace(/^\\\\\?\\/, '').replace(/\\/g, '/');
+  const [x, y] = [plain(a), plain(b)], windows = [x, y].some(path => /^[a-zA-Z]:\//.test(path) || path.startsWith('//'));
+  return windows ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
 /** What the window does with a `document.continue`. `reuse`: the tab in front is new and untouched, and the document goes
  * there; `replace`: the tab that has this file, without changes of its own, gets the work. Without either: a new tab. */
 export type Step =
@@ -93,12 +99,13 @@ export type Step =
   | { kind: 'open'; path: string; chosen: boolean; reuse?: string }
   | { kind: 'work'; path: string | null; chosen: boolean; opened: Opened | null; now: string; saved: string; replace?: string; reuse?: string };
 
-/** Decides what `document.continue` does with the tabs that are open. Throws, in English, when it would lose something. */
-export function continueStep(kept: Continue, tabs: OpenTab[], front: { id: string; untouched: boolean } | null, limit = MAX_TABS): Step {
+/** Decides what `document.continue` does with the tabs that are open; `limit` is how many tabs Paint keeps. Throws, in English,
+ * when it would lose something. */
+export function continueStep(kept: Continue, tabs: OpenTab[], front: { id: string; untouched: boolean } | null, limit: number): Step {
   if (kept.part) throw new Error('Paint keeps one drawing in a file, so it cannot go on with a part of one. Nothing was taken over.');
   const path = kept.path || null, chosen = kept.chosen === true;
   const work = typeof kept.now === 'string' ? { now: kept.now, saved: typeof kept.saved === 'string' ? kept.saved : '' } : null;
-  const there = path ? tabs.find(tab => tab.path === path) : undefined;
+  const there = path ? tabs.find(tab => tab.path !== null && samePath(tab.path, path)) : undefined;
   if (!work || work.now === work.saved) {
     if (there) return { kind: 'front', id: there.id };
     // A new drawing that is still empty: only of use beside others.
@@ -170,9 +177,14 @@ export async function startPaintAgent(window: () => AgentWindow, to: Link = taur
     if (owner === mine) { link = null; current = null; }
   };
   // One at a time, in the order they came: a hand-over goes after the commands before it.
+  // Started again meanwhile (React does so): only the last one listens, or every command would run twice.
+  const later = () => mine !== starts;
   ends.push(await to.listen<Asked>('agent-command', ({ payload }) => { line = line.then(() => obey(to, window, payload)).catch(() => {}); }));
+  if (later()) { stop(); return () => {}; }
   await window().loaded();
+  if (later()) { stop(); return () => {}; }
   await to.invoke('agent_start').catch(error => console.warn('The link for AI assistants did not start:', error));
+  if (later()) { stop(); return () => {}; }
   owner = mine; current = window; link = to; told = '';
   if (latest) tellFront(latest);
   return stop;

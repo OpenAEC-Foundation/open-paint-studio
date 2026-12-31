@@ -1,7 +1,7 @@
 // Paint's own link for AI assistants (src/paintAgent.ts, issue #22 part 4), with a fake backend instead of Tauri.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTINUE, continueStep, frontOf, startPaintAgent, tellFront, type AgentWindow, type Continue, type Link, type OpenTab } from '../src/paintAgent.js';
+import { CONTINUE, continueStep, frontOf, samePath, startPaintAgent, tellFront, type AgentWindow, type Continue, type Link, type OpenTab } from '../src/paintAgent.js';
 import type { Params } from '../src/openaec-kit/session.js';
 
 interface Asked { ticket: number; command: string; params: Params | null }
@@ -131,23 +131,23 @@ test('document.continue: what happens with the tabs that are open', () => {
   const touched = { id: '2', untouched: false }, untouched = { id: '2', untouched: true };
 
   // A file: the tab that has it comes to the front, or it opens (in the new, empty tab when there is one).
-  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true }, tabs, touched), { kind: 'front', id: '1' });
-  assert.deepEqual(continueStep({ path: 'C:/b.ifcx', chosen: true }, tabs, touched), { kind: 'open', path: 'C:/b.ifcx', chosen: true });
-  assert.deepEqual(continueStep({ path: 'C:/b.ifcx', chosen: false }, tabs, untouched), { kind: 'open', path: 'C:/b.ifcx', chosen: false, reuse: '2' });
+  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true }, tabs, touched, 20), { kind: 'front', id: '1' });
+  assert.deepEqual(continueStep({ path: 'C:/b.ifcx', chosen: true }, tabs, touched, 20), { kind: 'open', path: 'C:/b.ifcx', chosen: true });
+  assert.deepEqual(continueStep({ path: 'C:/b.ifcx', chosen: false }, tabs, untouched, 20), { kind: 'open', path: 'C:/b.ifcx', chosen: false, reuse: '2' });
   // Saved work of a session without a window is the file itself.
-  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: false, opened, now: 'same', saved: 'same' }, tabs, touched), { kind: 'front', id: '1' });
+  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: false, opened, now: 'same', saved: 'same' }, tabs, touched, 20), { kind: 'front', id: '1' });
   // An empty, new drawing is only of use beside others.
-  assert.deepEqual(continueStep({ path: null, chosen: false }, tabs, touched), { kind: 'nothing' });
-  assert.deepEqual(continueStep({ path: null, chosen: false, now: 'empty', saved: 'empty' }, tabs, untouched), { kind: 'nothing' });
+  assert.deepEqual(continueStep({ path: null, chosen: false }, tabs, touched, 20), { kind: 'nothing' });
+  assert.deepEqual(continueStep({ path: null, chosen: false, now: 'empty', saved: 'empty' }, tabs, untouched, 20), { kind: 'nothing' });
 
   // Unsaved work: in a tab of its own, in the tab of that file, or in the new, empty tab.
-  assert.deepEqual(continueStep({ path: null, chosen: false, now: 'drawn', saved: '' }, tabs, touched), { kind: 'work', path: null, chosen: false, opened: null, now: 'drawn', saved: '' });
-  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, tabs, touched), { kind: 'work', path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file', replace: '1' });
-  assert.deepEqual(continueStep({ path: 'C:/c.ifcx', chosen: false, now: 'drawn', saved: 'file' }, tabs, untouched), { kind: 'work', path: 'C:/c.ifcx', chosen: false, opened: null, now: 'drawn', saved: 'file', reuse: '2' });
+  assert.deepEqual(continueStep({ path: null, chosen: false, now: 'drawn', saved: '' }, tabs, touched, 20), { kind: 'work', path: null, chosen: false, opened: null, now: 'drawn', saved: '' });
+  assert.deepEqual(continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, tabs, touched, 20), { kind: 'work', path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file', replace: '1' });
+  assert.deepEqual(continueStep({ path: 'C:/c.ifcx', chosen: false, now: 'drawn', saved: 'file' }, tabs, untouched, 20), { kind: 'work', path: 'C:/c.ifcx', chosen: false, opened: null, now: 'drawn', saved: 'file', reuse: '2' });
 
   // Refused, so nothing is lost: the tab has changes of its own, or the file was saved here in the meantime.
-  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched), /changes of its own/);
-  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', false, 'saved again')], touched), /saved in the app in the meantime/);
+  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', true)], touched, 20), /changes of its own/);
+  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, opened, now: 'drawn', saved: 'file' }, [tab('1', 'C:/a.ifcx', false, 'saved again')], touched, 20), /saved in the app in the meantime/);
   // As many tabs as Paint keeps: refused, unless the drawing is open already or the empty tab takes it.
   const full = Array.from({ length: 3 }, (_, i) => tab(String(i), `C:/${i}.ifcx`));
   assert.throws(() => continueStep({ path: 'C:/new.ifcx', chosen: true }, full, { id: '2', untouched: false }, 3), /3 drawings open/);
@@ -155,7 +155,7 @@ test('document.continue: what happens with the tabs that are open', () => {
   assert.deepEqual(continueStep({ path: 'C:/1.ifcx', chosen: true }, full, null, 3), { kind: 'front', id: '1' });
   assert.deepEqual(continueStep({ path: 'C:/new.ifcx', chosen: true }, full, { id: '2', untouched: true }, 3), { kind: 'open', path: 'C:/new.ifcx', chosen: true, reuse: '2' });
   // One part of a file: Paint has no parts, so it never goes on with another one.
-  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, part: 'plan 2' }, tabs, touched), /part/);
+  assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, part: 'plan 2' }, tabs, touched, 20), /part/);
 });
 
 test('a command that never ends gets an answer after the time limit, and the ones after it go on', async () => {
@@ -167,4 +167,31 @@ test('a command that never ends gets an answer after the time limit, and the one
   assert.deepEqual(await ask({ ticket: 2, command: 'document.info', params: {} }), { ticket: 2, ok: { did: 'document.info' }, error: null });
   assert.deepEqual(doing, ['never.ends', null, 'document.info', null]);
   stop();
+});
+
+test('one file is one tab: on Windows without case, the kind of slash and \\\\?\\', () => {
+  assert.ok(samePath('C:\\Werk\\Plan.ifcx', 'c:/werk/plan.IFCX'));
+  assert.ok(samePath('\\\\?\\C:\\Werk\\plan.ifcx', 'C:\\Werk\\plan.ifcx'));
+  assert.ok(!samePath('/home/an/Plan.ifcx', '/home/an/plan.ifcx'));
+  assert.ok(samePath('/home/an/plan.ifcx', '/home/an/plan.ifcx'));
+  assert.deepEqual(continueStep({ path: 'c:/werk/plan.ifcx', chosen: true }, [{ id: '1', path: 'C:\\Werk\\Plan.ifcx', unsaved: false, openedText: null }], null, 20), { kind: 'front', id: '1' });
+});
+
+test('started twice before the first start was done: only the last one listens, so a command runs once', async () => {
+  const { link, window, ask } = fake();
+  let runs = 0, listeners = 0;
+  const counted: Link = { ...link, execute: async (id, params, by) => { runs++; return link.execute(id, params, by); }, listen: async (event, handler) => { listeners++; const end = await link.listen(event, handler); return () => { listeners--; end(); }; } };
+  let open!: () => void;
+  const slow = new Promise<void>(resolve => { open = resolve; });
+  const first = startPaintAgent(() => ({ ...window, loaded: () => slow }), counted);
+  const second = startPaintAgent(() => ({ ...window, loaded: () => slow }), counted);
+  open();
+  const [stopFirst, stopSecond] = await Promise.all([first, second]);
+  assert.equal(listeners, 1);
+  stopFirst();
+  assert.equal(listeners, 1);
+  assert.deepEqual(await ask({ ticket: 9, command: 'document.info', params: {} }), { ticket: 9, ok: { did: 'document.info' }, error: null });
+  assert.equal(runs, 1);
+  stopSecond();
+  assert.equal(listeners, 0);
 });

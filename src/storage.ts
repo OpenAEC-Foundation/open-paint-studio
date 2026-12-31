@@ -38,7 +38,8 @@ function rememberTab(id?: string) {
 }
 /** The open tabs of a window: the keys of their drafts, the one in front, and for those that are in a file what was in them then. */
 export type OpenTabs = { ids: string[]; active: string; saved: Record<string, string> };
-type DraftTab = { id: string; document?: PaintDocument; saved: boolean; file?: Opened };
+/** `chosen` of the file: the person opened or saved it (App.tsx). Drafts of before #22 do not have it. */
+type DraftTab = { id: string; document?: PaintDocument; saved: boolean; file?: Opened & { chosen?: boolean } };
 /** The file a drawing came from: without it the next save would not know what someone else put in it. */
 const fileOf = (id: string) => `file-${id}`;
 export type Restored = { tabs: DraftTab[]; active: string; damaged: boolean; error?: unknown };
@@ -154,11 +155,11 @@ async function restore(): Promise<Restored> {
 }
 /** Writes drawings and the list that names them, all or nothing. At once when the drafts are open, so it also counts while the window is closing. */
 let takenOver: { windows: string[]; blank: string[] } | undefined;
-export async function saveDrafts(drawings: [id: string, doc: PaintDocument][], open: OpenTabs, closed: string[], files: [id: string, file: Opened | null][] = []) {
+export async function saveDrafts(drawings: [id: string, doc: PaintDocument][], open: OpenTabs, closed: string[], files: [id: string, file: (Opened & { chosen?: boolean }) | null][] = []) {
   const db = draftDb && database ? draftDb : draftDb = await openDrafts();
   await transaction(db, 'readwrite', store => {
     for (const [id, value] of drawings) store.put(value, id);
-    for (const [id, file] of files) if (file) store.put({ path: file.path, text: file.text, name: file.name }, fileOf(id)); else store.delete(fileOf(id));
+    for (const [id, file] of files) if (file) store.put({ path: file.path, text: file.text, name: file.name, chosen: file.chosen }, fileOf(id)); else store.delete(fileOf(id));
     for (const id of [...closed, ...takenOver?.blank ?? []]) { store.delete(id); store.delete(fileOf(id)); }
     for (const other of takenOver?.windows ?? []) { store.delete(tabsOf(other)); store.delete(savedAt(other)); }
     store.put(open, tabsOf(windowId)); store.put(Date.now(), savedAt(windowId));

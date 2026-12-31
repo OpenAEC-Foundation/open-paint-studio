@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef, useCallback, type PointerEvent, type ComponentType, type CSSProperties } from 'react';
-import { Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck, X, ImagePlus } from 'lucide-react';
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, type PointerEvent, type ComponentType, type CSSProperties } from 'react';
+import { Bot, Paintbrush, Eraser, PaintBucket, Pipette, Minus, Square, Circle, Type, FilePlus2, FolderOpen, Download, Save, Grid2X2, Scan, ZoomIn, ZoomOut, Trash2, ChevronRight, Check, Image as ImageIcon, Clock3, Crop, RotateCw, FlipHorizontal2, Scaling, RotateCcw, FlipVertical2, MousePointer2, SlidersHorizontal, Contrast, Blend, PanelRight, Maximize2, CheckCheck, X, ImagePlus } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import { releaseVersion } from './version';
 import { encodeRasterIfcx, textOfIfcx, readIfcxText, maxBytes as maxIfcxBytes } from '../shared/ifcx';
-import { nowShowing, openProject, projectText, saveProject, type Opened, type Refused } from './project';
+import { nowShowing, openProject, projectText, saveProject, type Disk, type Opened, type Refused } from './project';
 import { loadMerge } from './merge';
 import saverUrl from './openaec-kit/openaec-file.wasm?url';
 import { schemaVersion } from '../shared/schema';
@@ -32,7 +32,11 @@ import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, logoOperation, ra
 import HuisstijlDialog from './components/HuisstijlDialog';
 import { apply, type Context, type Params } from './module/commands';
 import { execute, NotNow, onCommand, Told, type About, type By } from './openaec-kit/session';
-import { aboutLabels, atOnce, changesDrawing, startPaintSession, type Bridge } from './paintSession';
+import { aboutLabels, atOnce, ChangedMeanwhile, changesDrawing, startPaintSession, type Bridge } from './paintSession';
+import { inApp, readBytes, saveDocument } from './openaec-kit/file';
+import { assistantWrite, continueStep, frontOf, samePath, startPaintAgent, tellFront, type AgentWindow, type Continue } from './paintAgent';
+// Only in the desktop app, and only loaded there.
+const AiDialog = lazy(() => import('./components/AiDialog'));
 import { match } from './keys';
 
 type Tool = Exclude<Operation['type'], 'image'> | 'picker' | 'crop' | 'select';
@@ -41,8 +45,9 @@ const tools: { id: Tool; key: string; icon: ComponentType<{ size?: number }> }[]
   { id: 'line', key: 'L', icon: Minus }, { id: 'rectangle', key: 'R', icon: Square }, { id: 'ellipse', key: 'O', icon: Circle }, { id: 'text', key: 'T', icon: Type }, { id: 'crop', key: 'C', icon: Crop }, { id: 'select', key: 'V', icon: MousePointer2 },
 ];
 /** One open drawing. The tab in front lives in the state of the app; its entry in the list is brought up to date when another tab comes in front. */
-type Tab = { id: string; doc: PaintDocument; past: PaintDocument[]; future: PaintDocument[]; savedDoc: PaintDocument | null; docsFile: DocsFile | null; opened: Opened | null };
-const newTab = (id: string, doc: PaintDocument, more: Partial<Tab> = {}): Tab => ({ id, doc, past: [], future: [], savedDoc: null, docsFile: null, opened: null, ...more });
+/** `chosen`: the person opened or saved its file, so an assistant may save it there too (Front.chosen). */
+type Tab = { id: string; doc: PaintDocument; past: PaintDocument[]; future: PaintDocument[]; savedDoc: PaintDocument | null; docsFile: DocsFile | null; opened: Opened | null; chosen: boolean };
+const newTab = (id: string, doc: PaintDocument, more: Partial<Tab> = {}): Tab => ({ id, doc, past: [], future: [], savedDoc: null, docsFile: null, opened: null, chosen: false, ...more });
 /** What a tab is called: its file on this computer, or what the file will be called. */
 const titleOf = (tab: Tab) => tab.opened?.path ? baseName(tab.opened.path) : `${tab.doc.name}.ifcx`;
 // By the time of saving there may be no network: it is asked for as soon as a file is opened.
@@ -51,6 +56,18 @@ const refusal = (error: unknown) => typeof error === 'object' && error !== null 
 /** Whether closing the tab would lose work. */
 const isUnsaved = (tab: Tab) => tab.doc !== tab.savedDoc && (tab.doc.operations.length > 0 || tab.docsFile !== null);
 const maxTabs = 20;
+/** AI assistants come in through the desktop app only (paintAgent.ts): not in a browser, not in the SuperCloud workplace. */
+const agentHere = inApp && !isPlatformBuild;
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+/** The drawing scaled to width × height, as a data URL: for the assistant of the site and for document.preview. */
+async function captureDrawing(document: PaintDocument, width: number, height: number, type: 'image/png' | 'image/jpeg' = 'image/png') {
+  const rendered = await renderDocument(document), small = window.document.createElement('canvas');
+  small.width = width; small.height = height;
+  const ctx = small.getContext('2d')!; ctx.imageSmoothingQuality = 'high';
+  if (type === 'image/jpeg') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, width, height); }
+  ctx.drawImage(rendered, 0, 0, width, height);
+  return small.toDataURL(type, 0.8);
+}
 /** Whether a color needs something dark behind it to be read. */
 const isPale = (hex: string) => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return .2126 * r + .7152 * g + .0722 * b > 150; };
 type Press = { time: number; x: number; y: number; drawing: boolean };
@@ -92,7 +109,7 @@ export default function App() {
   const gesture = useRef<Operation | null>(null), ready = useRef(false);
   // The SuperCloud workplace (src/supercloud): the host, the open file from Docs and the document as last opened or saved there.
   const [docsHost, setDocsHost] = useState<SiteHost | null>(null), [docsFile, setDocsFile] = useState<DocsFile | null>(null), [savedDoc, setSavedDoc] = useState<PaintDocument | null>(null);
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const [opened, setOpened] = useState<Opened | null>(null), [fileChosen, setFileChosen] = useState(false);
   const [docsList, setDocsList] = useState<{ id: string; name: string; modified: string }[] | null>(null), [saveAsName, setSaveAsName] = useState(''), [saveAsFormat, setSaveAsFormat] = useState<DocsFormat>('png');
   const docsDirty = docsHost !== null && savedDoc !== doc;
   const [tabId, setTabId] = useState('current'), [tabs, setTabs] = useState<Tab[]>(() => [newTab('current', doc)]);
@@ -129,8 +146,8 @@ export default function App() {
   // other before React renders, so the latest document, history and tabs are kept in a ref.
   /** For the assistant below: saves the tab in front in Docs. */
   const exportToDocs = useRef<NonNullable<PaintHost['exportToDocs']>>(async () => { throw new Error('geen_docs: Paint is hier niet met Docs verbonden'); });
-  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, loaded, docsFile, docsDirty, savedDoc, opened, tabId, tabs, textBox, text, textFont, textBold });
-  live.current = { doc, past, future, tool, color, size, opacity, filled, busy: busy || question !== null, loaded, docsFile, docsDirty, savedDoc, opened, tabId, tabs, textBox, text, textFont, textBold };
+  const live = useRef({ doc, past, future, tool, color, size, opacity, filled, busy, asking: false, loaded, docsFile, docsDirty, savedDoc, opened, chosen: fileChosen, tabId, tabs, textBox, text, textFont, textBold });
+  live.current = { doc, past, future, tool, color, size, opacity, filled, busy: busy || question !== null, asking: question !== null, loaded, docsFile, docsDirty, savedDoc, opened, chosen: fileChosen, tabId, tabs, textBox, text, textFont, textBold };
   const startBusy = useCallback(() => { live.current = { ...live.current, busy: true }; setBusy(true); }, []);
   const commit = useCallback((next: PaintDocument) => {
     const parsed = documentSchema.parse(withIds(next)), { doc: before, past: history } = live.current, nextPast = [...history.slice(-39), before];
@@ -141,13 +158,13 @@ export default function App() {
   /** Every open drawing, with the one in front as it is now. */
   const allTabs = useCallback(() => live.current.tabs.map(tab => {
     if (tab.id !== live.current.tabId) return tab;
-    const { doc, past, future, savedDoc, docsFile, opened } = live.current;
-    return { id: tab.id, doc, past, future, savedDoc, docsFile, opened };
+    const { doc, past, future, savedDoc, docsFile, opened, chosen } = live.current;
+    return { id: tab.id, doc, past, future, savedDoc, docsFile, opened, chosen };
   }), []);
   const showTab = useCallback((list: Tab[], id: string) => {
-    const { doc, past, future, savedDoc, docsFile, opened } = list.find(tab => tab.id === id)!;
-    live.current = { ...live.current, doc, past, future, savedDoc, docsFile, opened, tabId: id, tabs: list, textBox: null };
-    setTabs(list); setTabId(id); setDoc(doc); setPast(past); setFuture(future); setSavedDoc(savedDoc); setDocsFile(docsFile); setOpened(opened);
+    const { doc, past, future, savedDoc, docsFile, opened, chosen } = list.find(tab => tab.id === id)!;
+    live.current = { ...live.current, doc, past, future, savedDoc, docsFile, opened, chosen, tabId: id, tabs: list, textBox: null };
+    setTabs(list); setTabId(id); setDoc(doc); setPast(past); setFuture(future); setSavedDoc(savedDoc); setDocsFile(docsFile); setOpened(opened); setFileChosen(chosen);
     setSelection(null); setTransient(null); setTextBox(null); gesture.current = null; objectDrag.current = null;
   }, []);
   /** The result of something that took time, for the drawing it was made from; false when that has changed or is closed. */
@@ -164,12 +181,13 @@ export default function App() {
     return done;
   }, [commitTo, notify, t]);
   /** Changes a tab after something that took time: another tab may be in front by now. */
-  const patchTab = useCallback((id: string, patch: Partial<Pick<Tab, 'savedDoc' | 'docsFile' | 'opened'>>) => {
+  const patchTab = useCallback((id: string, patch: Partial<Pick<Tab, 'savedDoc' | 'docsFile' | 'opened' | 'chosen'>>) => {
     if (live.current.tabId !== id) { const list = live.current.tabs.map(tab => tab.id === id ? { ...tab, ...patch } : tab); live.current = { ...live.current, tabs: list }; setTabs(list); return; }
     live.current = { ...live.current, ...patch };
     if (patch.savedDoc !== undefined) setSavedDoc(patch.savedDoc);
     if (patch.docsFile !== undefined) setDocsFile(patch.docsFile);
     if (patch.opened !== undefined) setOpened(patch.opened);
+    if (patch.chosen !== undefined) setFileChosen(patch.chosen);
   }, []);
   // A fill takes a moment on a large drawing. Drawing goes on meanwhile: fills wait for each other, and one that finds
   // its drawing changed looks again.
@@ -231,10 +249,12 @@ export default function App() {
   }, [applyText, startBusy]);
   /** What a tab knows of its file, with the drawing as it is in the app: the same one, not a copy. */
   const knownOf = (more: Partial<Tab>, doc: PaintDocument): Partial<Tab> => ({ ...more, ...(more.savedDoc !== undefined ? { savedDoc: doc } : {}), ...(more.opened ? { opened: nowShowing(more.opened, doc) } : {}) });
+  /** The tab in front is new and nobody touched it: what is opened may go there. */
+  const untouched = useCallback(() => { const { doc, past, future, docsFile, textBox: typing } = live.current; return !doc.operations.length && !past.length && !future.length && !docsFile && !typing; }, []);
   /** Opens a drawing in a tab of its own, or in the one in front when that is still untouched and `reuse` is set. */
   const openTab = useCallback((next: PaintDocument, more: Partial<Tab> = {}, reuse = false) => {
-    const { doc, past, future, docsFile, tabId: id, textBox: typing } = live.current;
-    if (reuse && !doc.operations.length && !past.length && !future.length && !docsFile && !typing) {
+    const { tabId: id } = live.current;
+    if (reuse && untouched()) {
       const opened = commit(next); setSelection(null);
       patchTab(id, { opened: null, ...knownOf(more, opened) });
       return opened;
@@ -244,7 +264,7 @@ export default function App() {
     void applyText(); // the text being typed stays in its own drawing
     showTab([...allTabs(), tab], tab.id);
     return opened;
-  }, [allTabs, applyText, commit, patchTab, showTab, t]);
+  }, [allTabs, applyText, commit, patchTab, showTab, t, untouched]);
   /** After undo or redo a place in the list may be another object: then nothing is selected. */
   const keepPlaces = useCallback((before: Operation[], after: Operation[]) => {
     const same = (index: number) => before.length === after.length && before[index]?.type === after[index]?.type;
@@ -262,10 +282,11 @@ export default function App() {
   }, [keepPlaces]);
   const redo = useCallback(() => {
     const { doc: current, past: history, future: ahead } = live.current;
-    if (!ahead.length) return;
+    if (!ahead.length) return false;
     const nextPast = [...history, current];
     live.current = { ...live.current, doc: ahead[0], past: nextPast, future: ahead.slice(1) };
     setPast(nextPast); setFuture(ahead.slice(1)); setDoc(ahead[0]); keepPlaces(current.operations, ahead[0].operations);
+    return true;
   }, [keepPlaces]);
   useEffect(() => {
     let read: { tab: string; doc: PaintDocument } | undefined;
@@ -287,14 +308,7 @@ export default function App() {
       settings: () => ({ tool: live.current.tool, color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled }),
       busy: () => live.current.busy || objectDrag.current !== null || !live.current.loaded || fills.current.jobs.length > 0,
       render: renderDocument,
-      async capture(document, width, height, type = 'image/png') {
-        const rendered = await renderDocument(document), small = window.document.createElement('canvas');
-        small.width = width; small.height = height;
-        const ctx = small.getContext('2d')!; ctx.imageSmoothingQuality = 'high';
-        if (type === 'image/jpeg') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, width, height); }
-        ctx.drawImage(rendered, 0, 0, width, height);
-        return small.toDataURL(type, 0.8);
-      },
+      capture: captureDrawing,
       file() {
         const { docsFile: open, docsDirty: dirty } = live.current;
         return open && { naam: open.file.name, versie: open.file.version, alleenLezen: open.readOnly, nietOpgeslagen: dirty };
@@ -303,7 +317,7 @@ export default function App() {
     };
     return installSiteAppTools(host);
   }, [commit, undo]);
-  const draft = useRef({ waiting: new Map<string, PaintDocument>(), stored: new Map<string, PaintDocument>(), files: new Map<string, Opened | null>(), storedFiles: new Map<string, string>(), closed: new Set<string>(), list: '', storedList: '', failed: false, writing: 0, last: 0, pause: 0 });
+  const draft = useRef({ waiting: new Map<string, PaintDocument>(), stored: new Map<string, PaintDocument>(), files: new Map<string, (Opened & { chosen?: boolean }) | null>(), storedFiles: new Map<string, string>(), closed: new Set<string>(), list: '', storedList: '', failed: false, writing: 0, last: 0, pause: 0 });
   useEffect(() => {
     let active = true;
     // The workplace frame has no IndexedDB: Docs keeps the work there, so there is no draft and no message about it.
@@ -314,7 +328,9 @@ export default function App() {
       for (const { id, document: draftDoc, saved: isSaved, file } of saved) {
         const fixed = withIds(draftDoc ? await fixFills(draftDoc, renderDocument).catch(() => draftDoc) : newDocument());
         if (fixed === draftDoc) stored.set(id, fixed);
-        list.push(newTab(id, fixed, { ...(isSaved ? { savedDoc: fixed } : {}), ...(file ? { opened: file } : {}) }));
+        // A draft of before #22 does not say who chose its file: then it was the person.
+        const { chosen, ...fromFile } = file ?? {};
+        list.push(newTab(id, fixed, { ...(isSaved ? { savedDoc: fixed } : {}), ...(file ? { opened: fromFile as Opened, chosen: chosen ?? !!file.path } : {}) }));
         if (file) { draft.current.storedFiles.set(id, file.text); if (!isDesktop()) saver.ready().catch(() => {}); }
       }
       if (!active) return;
@@ -421,8 +437,9 @@ export default function App() {
     for (const tab of tabs) {
       const value = tab.id === tabId ? doc : tab.doc;
       if (stored.get(tab.id) === value) waiting.delete(tab.id); else waiting.set(tab.id, value);
-      const file = tab.id === tabId ? opened : tab.opened;
-      if (state.storedFiles.get(tab.id) === file?.text) state.files.delete(tab.id); else state.files.set(tab.id, file);
+      const file = tab.id === tabId ? opened : tab.opened, chosen = tab.id === tabId ? fileChosen : tab.chosen;
+      // Who chose the file goes along when the file is stored; it changes with it.
+      if (state.storedFiles.get(tab.id) === file?.text) state.files.delete(tab.id); else state.files.set(tab.id, file && { ...file, chosen });
     }
     if (!waiting.size && !closed.size && !state.files.size && state.list === state.storedList) { showDraftStatus(); return; }
     if (!state.failed) setDraftStatus('saving');
@@ -430,7 +447,7 @@ export default function App() {
     if (wait <= 0) { flushDraft(); return; }
     const timer = setTimeout(flushDraft, wait);
     return () => clearTimeout(timer);
-  }, [doc, opened, tabId, tabs, openTabs, flushDraft]);
+  }, [doc, opened, fileChosen, tabId, tabs, openTabs, flushDraft]);
   useEffect(() => {
     const leave = () => { flushDraft(); releaseDrafts(); };
     const back = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); }; // brought back by the browser: another window may have the drafts now
@@ -498,7 +515,7 @@ export default function App() {
       startBusy();
       try {
         const { opened: next, merged } = await saveProject(base, opened, path, renderDocument, disk), place = path;
-        patchTab(id, { savedDoc: base, opened: next });
+        patchTab(id, { savedDoc: base, opened: next, chosen: true });
         if (merged) notify(t('savedMerged'), { label: t('showChanges'), run: () => reopen.current(place) }); else notify(t('projectSaved'));
         return;
       } catch (error) {
@@ -529,7 +546,7 @@ export default function App() {
     finally { setBusy(false); }
   }, [docsHost, encode, openSaveAs, prepare, twice, saveInDocs, saveOnDisk, patchTab, fail, notify, t]);
   // Not a double click. -Infinity, not 0: performance.now() counts from the page load, so 0 is not long ago in the first 800 ms.
-  saveAgain.current = elsewhere => { lastFile.current.time = -Infinity; void save(elsewhere); };
+  saveAgain.current = elsewhere => { lastFile.current.time = -Infinity; void command(elsewhere ? 'file.saveAs' : 'file.save'); };
   exportToDocs.current = async ({ naam, formaat }) => {
     if (!docsHost) throw new Error('geen_docs: Paint is hier niet met Docs verbonden');
     const { docsFile: file } = live.current, readOnly = file?.readOnly; // canSaveVersion makes `file` null for TypeScript
@@ -566,13 +583,36 @@ export default function App() {
     const marks = changesDrawing(id) && !atOnce.has(id);
     if (marks) startBusy();
     return execute(id, params).then(() => true, (error: unknown) => {
+      // Paint said so already (finish), and for the person it counts as done, as it always did.
+      if (error instanceof ChangedMeanwhile) return true;
       if (error instanceof Told) tell(error.message, true, error.about);
       else if (!(error instanceof NotNow)) fail(error);
       return false;
     }).finally(() => { if (marks) setBusy(false); });
   }, [fail, startBusy, tell]);
-  /** What a command of the module needs from the window: the renderer and the tool. */
-  const context = (): Context => ({ render: renderDocument, style: { color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled, font: live.current.textFont, bold: live.current.textBold } });
+  /**
+   * What a command of the module needs from the window: the renderer, the tool, a small picture (document.preview) and a file
+   * to write. Only an assistant gets to file.export through the session: the person's own export has its save window.
+   */
+  const context = (): Context => ({
+    render: renderDocument, capture: captureDrawing,
+    style: { color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled, font: live.current.textFont, bold: live.current.textBold },
+    async write({ path, format, overwrite, doc }) {
+      const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase(), kind = extension && (extension === format || (format === 'jpeg' && extension === 'jpg')) ? extension : format === 'jpeg' ? 'jpg' : format;
+      const file = await encode(format, doc, live.current.opened);
+      return assistantWrite(path, kind, new Uint8Array(await file.arrayBuffer()), overwrite);
+    },
+  });
+  /** Waits until an assistant may go on: not while Paint is at work, a fill is coming, the person draws or drags, or the drafts
+   * are not back yet. A question to the person cannot wait: then it refuses at once, and so after 30 s. */
+  const readyForAssistant = useCallback(async () => {
+    for (const until = Date.now() + 30_000; ;) {
+      if (live.current.asking) throw new Error('Paint is busy: the person is answering a question. Nothing was done; try again.');
+      if (!live.current.busy && live.current.loaded && !objectDrag.current && !gesture.current && !fills.current.jobs.length) return;
+      if (Date.now() > until) throw new Error('Paint is busy: the person is working on the drawing. Nothing was done; try again.');
+      await pause(50);
+    }
+  }, []);
   // The session reads the window through this ref (paintSession.ts), so it always gets the functions of the last render.
   const bridge = useRef<Bridge>(null!);
   bridge.current = {
@@ -586,12 +626,13 @@ export default function App() {
         const { id: tab, base } = direct ? { id: live.current.tabId, base: live.current.doc } : await prepare();
         const { doc: next, value } = await apply(id, params, base, context());
         const keepsSelection = id === 'canvas.background' || (id === 'canvas.keepObjects' && params.keep === true);
-        if (next && finish(tab, base, next) && !keepsSelection) setSelection(null);
+        if (next && !finish(tab, base, next)) throw new ChangedMeanwhile();
+        if (next && !keepsSelection) setSelection(null);
         return value ?? null;
       } finally { if (!direct) setBusy(false); }
     },
     mayDrop: () => ask('closeConfirm', 'closeWithoutSaving'),
-    before: async () => { await applyText(); await fills.current.last; },
+    before: async () => { await readyForAssistant(); await applyText(); await fills.current.last; },
     say: tell,
   };
   /** What the commands that need the window do: Paint's own functions (filled in below, with every render). */
@@ -942,8 +983,11 @@ export default function App() {
     }catch(error){fail(error);}
   }
   async function showFormats(){setModal('formats');if(formats.length)return;setBusy(true);try{setFormats((await supportedFormats()).formats);}catch(error){fail(error);}finally{setBusy(false);}}
-  /** Open an image or IFCX project in a tab; returns the new document and what to tell the user, or null when nothing was opened. */
-  async function openFile(file?: File, show?: (next: PaintDocument, opened: Opened | null) => PaintDocument): Promise<{ doc: PaintDocument; message: string } | null> {
+  /**
+   * Open an image or IFCX project in a tab; returns the new document and what to tell the user, or null when nothing was opened.
+   * `chosen`: the person chose the file (not an assistant); `rethrow`: what goes wrong goes back instead of to the screen.
+   */
+  async function openFile(file?: File, show?: (next: PaintDocument, opened: Opened | null) => PaintDocument, { chosen = true, rethrow = false } = {}): Promise<{ doc: PaintDocument; message: string } | null> {
     if (!file) return null;
     // After what is still being done: a file the system hands over may come at any moment.
     while (live.current.busy || !live.current.loaded) await new Promise(resolve => setTimeout(resolve, 50));
@@ -970,11 +1014,11 @@ export default function App() {
         next=documentSchema.parse(next);
         if(decoded.original.width!==decoded.width||decoded.original.height!==decoded.height)resized=` · ${t('resized')} ${decoded.original.width} × ${decoded.original.height} → ${decoded.width} × ${decoded.height} px`;
       }
-      const tab = here(), add = (next: PaintDocument) => openTab(next, { savedDoc: next, opened: from }, true);
-      const opened = show ? show(next, from) : !tab ? add(next) : (() => { void applyText(); showTab(allTabs(), tab.id); const again = commit(next); patchTab(tab.id, { savedDoc: again, opened: from && nowShowing(from, again) }); return again; })();
+      const tab = here(), add = (next: PaintDocument) => openTab(next, { savedDoc: next, opened: from, chosen }, true);
+      const opened = show ? show(next, from) : !tab ? add(next) : (() => { void applyText(); showTab(allTabs(), tab.id); const again = commit(next); patchTab(tab.id, { savedDoc: again, opened: from && nowShowing(from, again), chosen }); return again; })();
       notify(t('opened') + resized + told);
       return { doc: opened, message: resized + told };
-    } catch (error) { fail(error); return null; }
+    } catch (error) { if (rethrow) throw error; fail(error); return null; }
     finally { setBusy(false); if (input.current) input.current.value = ''; if (projectInput.current) projectInput.current.value = ''; }
   }
   /** A file picked in the open window: an IFCX file first shows its details, an image opens at once. */
@@ -1028,7 +1072,7 @@ export default function App() {
     catch (error) { fail(hostErrorMessage(error)); }
     finally { setBusy(false); }
   }
-  reopen.current = path => { void readFrom(path).then(file => openFile(file)).catch(fail); };
+  reopen.current = path => void command('file.open', { path });
   /** The desktop app has to know where a file is, to save it there again. */
   async function chooseOnDisk(extensions: string[]) {
     setFileOpen(false);
@@ -1089,26 +1133,82 @@ export default function App() {
     if(!selectedOperation)return;
     if(!('color' in selectedOperation))return;if(selectedOperation.type==='fill'){void recolorSelected();return;}const op={...selectedOperation,color,...('size' in selectedOperation?{size,opacity:opacity/100}:{}),...(selectedOperation.type==='text'?{fontFamily:textFont,bold:textBold}:{}),...('filled' in selectedOperation?{filled}: {})};if(JSON.stringify(op)===JSON.stringify(selectedOperation))return;/* as it was: nothing to undo */commit({...doc,operations:doc.operations.map((item,i)=>i===selection?op:item)});
   }
+  // For an assistant (by 'assistant') the same commands, with what it needs: a path instead of a window, an error in English
+  // instead of a message or a question, and an error when Paint is at work instead of nothing.
+  const busyNow = () => new Error('Paint is busy with something else. Nothing was done; try again.');
+  const tooManyTabs = () => new Error(`Paint has ${maxTabs} drawings open. Close one first with file.close.`);
+  /** The file of every tab: an assistant does not write over one of those with an export. */
+  const openPaths = () => allTabs().flatMap(tab => tab.opened?.path || []);
+  async function openForAssistant(path: unknown) {
+    if (typeof path !== 'string') throw new Error('path is needed: only the person can choose a file on the screen.');
+    // Written as the tab that has it already, so that one file stays one tab (C:\Plan.ifcx and c:/plan.ifcx).
+    const there = allTabs().find(tab => tab.opened?.path && samePath(tab.opened.path, path))?.opened?.path, file = there ?? path;
+    if (live.current.tabs.length >= maxTabs && !untouched() && !there) throw tooManyTabs();
+    const shown = await openFile(withPath(await readBytes(file, true) as BlobPart, file), undefined, { chosen: false, rethrow: true });
+    return { path: file, name: shown!.doc.name };
+  }
+  async function saveForAssistant({ path, overwrite }: Params, elsewhere: boolean) {
+    const own = live.current.opened?.path || null, given = typeof path === 'string' ? path : elsewhere ? null : own;
+    if (!given) throw new Error(elsewhere ? 'path is needed: the new .ifcx file.' : 'path is needed: the drawing has no file yet. Give a path that ends in .ifcx.');
+    if (/\.[^./\\]+$/.test(given) && !/\.ifcx$/i.test(given)) throw new Error(`${baseName(given)} is no .ifcx. Saving writes an .ifcx project; file.export writes the other formats.`);
+    const place = /\.ifcx$/i.test(given) ? given : `${given}.ifcx`;
+    try {
+      const { id, base, opened } = await prepare(), { chosen } = live.current;
+      let written = place;
+      // The backend lets an assistant save only in the folder the person chose, or in a file the person opened (document_save).
+      const files: Disk = {
+        read: async file => textOfIfcx(await readBytes(file, true)),
+        async save(ask) {
+          const done = await saveDocument({ ...ask, separate: [], overwrite: ask.overwrite && overwrite === true, by: 'assistant', chosen });
+          if (!done) throw new Error('Nothing was saved.');
+          written = done.path;
+          return done;
+        },
+      };
+      const { opened: next, merged } = await saveProject(base, opened, place, renderDocument, files);
+      patchTab(id, { savedDoc: base, opened: { ...next, path: written }, chosen: written === own && chosen });
+      return { path: written, ...(merged && { merged }) };
+    } finally { setBusy(false); }
+  }
   app.current = {
     'file.new': (params, by) => {
       if (by === 'person' && !Object.keys(params).length) { actionNew(); return; } // the window where the person chooses
+      if (by === 'assistant' && live.current.tabs.length >= maxTabs) throw tooManyTabs();
       return void openTab({ ...newDocument(params.width as number | undefined, params.height as number | undefined, params.name as string | undefined), background: (params.background as string | undefined) ?? '#ffffff' });
     },
-    'file.open': params => { if (typeof params.path !== 'string') { chooseFile(); return; } return readFrom(params.path).then(file => openFile(file)); },
-    'file.save': () => save(false),
-    'file.saveAs': () => { if (docsHost) openSaveAs(); else return save(true); },
-    'file.close': params => closeTab(live.current.tabId, { detail: 1 }, params.discard === true),
-    'edit.undo': () => { undo(); },
-    'edit.redo': () => { redo(); },
-    'document.select': ({ index }) => {
+    'file.open': (params, by) => {
+      if (by === 'assistant') return openForAssistant(params.path);
+      if (typeof params.path !== 'string') { chooseFile(); return; }
+      return readFrom(params.path).then(file => openFile(file));
+    },
+    'file.save': (params, by) => by === 'assistant' ? saveForAssistant(params, false) : save(false),
+    'file.saveAs': (params, by) => { if (by === 'assistant') return saveForAssistant(params, true); if (docsHost) openSaveAs(); else return save(true); },
+    'file.close': (params, by) => {
+      const id = live.current.tabId;
+      if (by === 'assistant') {
+        const typing = live.current.textBox !== null && live.current.text.trim() !== '';
+        if (params.discard !== true && (typing || fills.current.jobs.some(job => job.id === id) || isUnsaved(allTabs().find(tab => tab.id === id)!))) throw new Error('The drawing has unsaved changes. Save it first, or pass discard: true.');
+        if (live.current.busy) throw busyNow();
+      }
+      return closeTab(id, { detail: 1 }, by === 'assistant' || params.discard === true);
+    },
+    'edit.undo': (_, by) => { if (!undo() && by === 'assistant') throw new Error('There is nothing to take back.'); },
+    'edit.redo': (_, by) => { if (!redo() && by === 'assistant') throw new Error('There is nothing to do again.'); },
+    'document.select': ({ index }, by) => {
       const tab = live.current.tabs[index as number];
       if (!tab) throw new Error(`There is no tab ${index}; there are ${live.current.tabs.length}, from 0 on the left.`);
+      if (by === 'assistant' && tab.id !== live.current.tabId && live.current.busy) throw busyNow();
       selectTab(tab.id);
     },
-    'document.inspect': async () => ({
-      ...(await apply('document.inspect', {}, live.current.doc, context())).value as object,
-      documents: allTabs().map((tab, index) => ({ index, name: tab.doc.name, path: tab.opened?.path || null, unsaved: isUnsaved(tab), shown: tab.id === live.current.tabId })),
-    }),
+    'document.inspect': async () => {
+      const tabs = allTabs(), front = tabs.find(tab => tab.id === live.current.tabId)!;
+      return {
+        ...(await apply('document.inspect', {}, live.current.doc, context())).value as object,
+        documents: tabs.map((tab, index) => ({ index, name: tab.doc.name, path: tab.opened?.path || null, unsaved: isUnsaved(tab), shown: tab === front })),
+        // As the session gives them (session.ts): the drawing in front, and the files that are open.
+        path: front.opened?.path || null, unsaved: isUnsaved(front), files: openPaths(),
+      };
+    },
     'view.zoomIn': () => setZoom(value => zoomWithin(value + 25)),
     'view.zoomOut': () => setZoom(value => zoomWithin(value - 25)),
     'view.zoom': ({ percent }) => setZoom(percent as number),
@@ -1140,6 +1240,50 @@ export default function App() {
     'selection.delete': () => removeSelected(),
     'selection.applyStyle': () => applyStyle(),
   };
+  // AI assistants in the desktop app (paintAgent.ts). What they do is shown: the AI button lights up, and the command shows a
+  // moment longer above it.
+  const [agentDoing, setAgentDoing] = useState<string | null>(null), [agentShown, setAgentShown] = useState<string | null>(null), agentAtWork = useRef(false);
+  useEffect(() => { if (agentDoing || !agentShown) return; const timer = setTimeout(() => setAgentShown(null), 3000); return () => clearTimeout(timer); }, [agentDoing, agentShown]);
+  /** Goes on with the document of an assistant that worked without a window, or opens the file it had (document.continue). */
+  async function continueWith(kept: Continue) {
+    await readyForAssistant();
+    const front = live.current.tabId, typing = live.current.textBox !== null && live.current.text.trim() !== '';
+    const tabs = allTabs().map(tab => ({ id: tab.id, path: tab.opened?.path || null, openedText: tab.opened?.text ?? null, unsaved: isUnsaved(tab) || (tab.id === front && typing) || fills.current.jobs.some(job => job.id === tab.id) }));
+    const step = continueStep(kept, tabs, { id: front, untouched: untouched() }, maxTabs);
+    if (step.kind === 'nothing') return;
+    if (step.kind === 'front') { if (step.id !== front) { void applyText(); showTab(allTabs(), step.id); } return; }
+    if (step.kind === 'open') { await openFile(withPath(await readBytes(step.path, !step.chosen) as BlobPart, step.path), undefined, { chosen: step.chosen, rethrow: true }); return; }
+    // Unsaved work: a tab that shows it as unsaved, with the file it belongs to.
+    const { doc: drawing } = await openProject(step.now, renderDocument, step.path ? baseName(step.path).replace(/\.ifcx$/i, '') : undefined, live.current.doc.retainVectors);
+    if (step.replace) { void applyText(); showTab(allTabs(), step.replace); commit(drawing); return; } // the tab keeps its file
+    const opened = step.opened ? { path: step.opened.path, text: step.opened.text } : step.path && step.saved ? { path: step.path, text: step.saved } : null;
+    openTab(drawing, { opened, chosen: step.chosen }, step.reuse !== undefined);
+  }
+  const agentWindow = useRef<AgentWindow>(null!);
+  agentWindow.current = {
+    loaded: async () => { while (!live.current.loaded) await pause(50); },
+    goOn: continueWith,
+    doing(command) { agentAtWork.current = command !== null; setAgentDoing(command); if (command) setAgentShown(command); },
+    openPaths,
+  };
+  useEffect(() => {
+    if (!agentHere || !loaded) return;
+    const started = startPaintAgent(() => agentWindow.current);
+    return () => { void started.then(stop => stop()); };
+  }, [loaded]);
+  // Which drawing is in front: an assistant goes on with it when Paint closes.
+  const frontUnsaved = doc !== savedDoc && (doc.operations.length > 0 || docsFile !== null);
+  useEffect(() => { if (agentHere && loaded) tellFront(frontOf({ path: opened?.path, chosen: fileChosen, unsaved: frontUnsaved })); }, [loaded, tabId, opened, fileChosen, frontUnsaved]);
+  // An assistant that is at work when the window closes gets a few seconds to finish, so its answer goes back.
+  useEffect(() => {
+    if (!agentHere) return;
+    let end: (() => void) | undefined, gone = false;
+    // The window closes once this is done (core:window:allow-destroy). Drafts keep the work, as always.
+    import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().onCloseRequested(async () => {
+      for (const until = Date.now() + 5000; agentAtWork.current && Date.now() < until;) await pause(50);
+    })).then(stop => { if (gone) stop(); else end = stop; }).catch(() => {});
+    return () => { gone = true; end?.(); };
+  }, []);
   const status: Label = docsHost ? (docsFile ? (docsFile.readOnly ? 'docsReadOnly' : docsDirty ? 'docsUnsaved' : 'docsUpToDate') : 'docsNoFile') : isPlatformBuild ? 'ready' : draftStatus;
   const shownTabs = tabs.map(tab => tab.id === tabId ? { ...tab, doc, savedDoc, docsFile, opened } : tab);
   const selectedOperation=typeof selection==='number'?(transient??doc).operations[selection]:undefined;
@@ -1229,7 +1373,7 @@ export default function App() {
         <footer className="inspector-footer"><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><span>Own your tools.<small>OpenAEC Foundation</small></span></footer>
       </aside>}
     </div>
-    <footer className="statusbar"><span className="status-dot"/><span title={t(status)}>{t(status)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={() => void command('view.fit')} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom - 10) })} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => void command('view.zoom', { percent: +e.target.value })}/><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom + 10) })} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => void command('view.actualSize')}>{zoom}%</button><span className="status-divider"/><button className="huisstijl-status" aria-label={t('huisstijl')} title={`${t('huisstijl')}: ${houseStyle.name}`} onClick={() => setModal('huisstijl')}><span>{t('huisstijl')}: {houseStyle.name}</span></button></footer>
+    <footer className="statusbar"><span className="status-dot"/><span title={t(status)}>{t(status)}</span><span className="status-divider"/><span>{Math.max(0, position.x)}, {Math.max(0, position.y)} px</span><span className="status-spacer"/><span>{t(tool)}</span><span className="status-divider"/><button onClick={() => void command('view.fit')} title={t('fit')} aria-label={t('fit')}><Scan size={14}/></button><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom - 10) })} aria-label="Zoom out">−</button><input type="range" aria-label={t('zoom')} min="10" max="400" value={zoom} onChange={e => void command('view.zoom', { percent: +e.target.value })}/><button onClick={() => void command('view.zoom', { percent: zoomWithin(zoom + 10) })} aria-label="Zoom in">+</button><button className="zoom-number" onClick={() => void command('view.actualSize')}>{zoom}%</button><span className="status-divider"/>{agentHere && <><span className="ai-status"><button className={agentDoing ? 'at-work' : undefined} aria-label={t('aiTitle')} title={t('aiTitle')} onClick={() => setModal('ai')}><Bot size={14}/><span>{t('ai')}</span></button><span className="ai-sign" role="status">{agentShown && t('aiStatus').replace('{command}', agentShown)}</span></span><span className="status-divider"/></>}<button className="huisstijl-status" aria-label={t('huisstijl')} title={`${t('huisstijl')}: ${houseStyle.name}`} onClick={() => setModal('huisstijl')}><span>{t('huisstijl')}: {houseStyle.name}</span></button></footer>
     {(busy||filling>0)&&<div className="processing-indicator" role="status"><span/>{t('processing')}</div>}
     {toast && <div role="status" className="toast">{toast}{toastAction && <button className="toast-action" onClick={() => { setToast(''); toastAction.run(); }}>{toastAction.label}</button>}<button onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
     <Dialog title={t('confirm')} open={question !== null} close={() => answer(false)} describedBy="question-text">{question && <><p id="question-text">{question.message}</p><div className="question-actions"><button data-first className="ribbon-small-button" onClick={() => answer(false)}>{t('cancel')}</button><button className="primary" onClick={() => answer(true)}>{t(question.action)}</button></div></>}</Dialog>
@@ -1242,5 +1386,6 @@ export default function App() {
     <Dialog title={t('openIfcx')} open={modal === 'openIfcx'} close={() => setModal(chosen?.docs ? 'docsOpen' : '')}>{chosen && <><dl className="file-details"><dt>{t('file')}</dt><dd>{chosen.file.name}</dd><dt>{t('image')}</dt><dd>{chosen.empty ? t('nothingYet') : `${chosen.width} × ${chosen.height} px`}</dd><dt>{t('schemaVersion')}</dt><dd>{chosen.schemaVersion ?? t('schemaUnknown')}</dd></dl><button className="primary" disabled={busy} onClick={() => void openChosen()}>{t('open')}</button></>}</Dialog>
     <Dialog title={t('saveAs')} open={modal === 'saveAs'} close={() => setModal('')}><form {...saveAsForm.form}><label>{t('name')}<input required maxLength={120} value={saveAsName} onChange={e => setSaveAsName(e.target.value)}/></label><label>{t('fileFormat')}<select aria-label={t('fileFormat')} value={saveAsFormat} onChange={e => setSaveAsFormat(e.target.value as DocsFormat)}>{docsFormats.map(item => <option key={item.format} value={item.format}>{item.label}</option>)}</select></label><div className="save-as-footer"><small>{nameFor(saveAsName, saveAsFormat)}</small><button className="primary" disabled={busy} {...saveAsForm.submit}>{t('docsSave')}</button></div></form></Dialog>
     <HuisstijlDialog open={modal === 'huisstijl'} close={() => setModal('')} style={houseStyle} onChange={chooseHouseStyle} t={t}/>
+    {agentHere && modal === 'ai' && <Suspense fallback={null}><AiDialog open close={() => setModal('')} t={t}/></Suspense>}
   </div>;
 }
