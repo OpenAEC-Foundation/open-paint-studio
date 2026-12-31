@@ -1,0 +1,191 @@
+name: API image
+on:
+  # release.yml calls this after it created the draft release; only then are the images pushed.
+  workflow_call:
+    inputs:
+      version:
+        description: Release version, for example 2026.53.0 (a leading v is dropped). When set, the tested images are pushed to ghcr.io.
+        type: string
+        required: false
+        default: ''
+  pull_request:
+    paths:
+      - 'services/**'
+      - 'shared/**'
+      - 'src/**'
+      - 'packaging/api/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig.json'
+      - 'tsconfig.services.json'
+      - '.dockerignore'
+      - '.github/workflows/api-image.yml'
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/openaec-foundation/open-paint-studio-api
+jobs:
+  image:
+    name: Image (${{ matrix.arch }})
+    # Native runners per architecture: the canvas module is a native binary, so no QEMU and no cross-build.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A release builds its tag, also when release.yml is started by hand for an existing tag.
+          ref: ${{ inputs.version && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) || '' }}
+          persist-credentials: false
+      - name: Read the version
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION#v}"
+          if [ -n "$version" ]; then
+            [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]+$ ]] || { echo "::error::Invalid version: $INPUT_VERSION"; exit 1; }
+            test "$(jq -r .version package.json)" = "$version" || { echo "::error::package.json does not have version $version"; exit 1; }
+            tag="$version"
+          else
+            tag=test
+          fi
+          {
+            echo "version=$version"
+            echo "label=${version:-$(jq -r .version package.json)}"
+            echo "revision=$(git rev-parse HEAD)"
+            echo "image=$IMAGE:$tag-${{ matrix.arch }}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      # One image per architecture, so exactly what was tested is pushed.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/api/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          # The release index gets its own provenance attestation below.
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.image }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.label }}
+            REVISION=${{ steps.meta.outputs.revision }}
+      - name: Smoke test the container as non-root, read-only and within 1 GB
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.meta.outputs.image }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          expect() { # expect <check> <expected> <actual>
+            if [ "$2" != "$3" ]; then echo "::error::$1: expected $2, got $3"; exit 1; fi
+            echo "$1: $3"
+          }
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          key=$(openssl rand -hex 32)
+          echo "::add-mask::$key"
+          digest=$(printf '%s' "$key" | sha256sum | cut -d' ' -f1)
+          base=http://127.0.0.1:8080
+          expect 'image user' node "$(docker image inspect "$IMAGE_REF" --format '{{.Config.User}}')"
+          expect 'image architecture' "$ARCH" "$(docker image inspect "$IMAGE_REF" --format '{{.Architecture}}')"
+          container=$(docker run -d --read-only --tmpfs /tmp --memory 1g --cpus 2 -p 127.0.0.1:8080:8080 -e API_KEY_SHA256="$digest" "$IMAGE_REF")
+          trap 'docker logs "$container"; docker rm -f "$container" > /dev/null' EXIT
+          for attempt in $(seq 60); do
+            if [ "$(status "$base/v1/health")" = 200 ]; then break; fi
+            sleep 1
+          done
+          expect 'GET /v1/health' 200 "$(status "$base/v1/health")"
+          expect 'OpenAPI version' 3.1 "$(curl -fsS "$base/v1/openapi.json" | jq -r '.openapi | split(".")[0:2] | join(".")')"
+          expect 'GET /v1/tools without key' 401 "$(status "$base/v1/tools")"
+          expect 'GET /v1/tools with key' 200 "$(status -H "Authorization: Bearer $key" "$base/v1/tools")"
+          tools=$(curl -fsS -H "Authorization: Bearer $key" "$base/v1/tools")
+          grep -q paint_lagen <<< "$tools" || { echo '::error::GET /v1/tools does not list paint_lagen'; exit 1; }
+          expect 'POST /v1/tools/paint_lagen with {}' 422 "$(status -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d '{}' "$base/v1/tools/paint_lagen")"
+      - uses: docker/login-action@v3
+        if: inputs.version
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the tested image
+        if: inputs.version
+        run: docker push "${{ steps.meta.outputs.image }}"
+
+  publish:
+    name: Multi-architecture tag
+    needs: image
+    if: inputs.version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      reference: ${{ steps.index.outputs.reference }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join the tested images under the release tag
+        id: index
+        env:
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="$IMAGE:$VERSION"
+          docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
+          docker buildx imagetools inspect "$image"
+          digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" == sha256:* ]] || { echo "::error::No index digest for $image"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "reference=$image@$digest" >> "$GITHUB_OUTPUT"
+          echo "API image: $image@$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+
+  release-notes:
+    name: Release notes
+    needs: [image, publish]
+    if: inputs.version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.image.outputs.version }}
+      REFERENCE: ${{ needs.publish.outputs.reference }}
+    steps:
+      - name: Add the image to the draft release notes
+        run: |
+          set -euo pipefail
+          body=$(gh release view "$TAG" --json body --jq .body)
+          # A rerun replaces the line instead of adding it twice.
+          kept=$(printf '%s\n' "$body" | { grep -v '^API image: ' || true; })
+          printf '%s\n\nAPI image: %s\n' "$kept" "$REFERENCE" > notes.md
+          gh release edit "$TAG" --notes-file notes.md

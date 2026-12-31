@@ -312,3 +312,15 @@ jobs:
           cat SHA256SUMS
           bash ../scripts/sign-linux.sh --export-public-key OpenAEC-release-key.asc SHA256SUMS
           gh release upload "$TAG" SHA256SUMS SHA256SUMS.asc OpenAEC-release-key.asc --clobber
+  # A release made with GITHUB_TOKEN starts no other workflows, so the API image is called from here.
+  api-image:
+    needs: [verify, create-release]
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/api-image.yml
+    with:
+      # The tag, for example v2026.53.0; api-image.yml drops the leading v.
+      version: ${{ inputs.tag || github.ref_name }}
