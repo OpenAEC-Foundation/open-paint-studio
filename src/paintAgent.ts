@@ -10,6 +10,9 @@ import { execute, onCommand, type By, type Params } from './openaec-kit/session'
 export const CONTINUE = 'document.continue';
 /** As many tabs as Paint keeps open (App.tsx). */
 export const MAX_TABS = 20;
+/** How long an assistant waits for the answer to a command. The kit waits as long as it takes (link.rs `serve`), but an MCP
+ * client gives a call about a minute (route.rs `LAUNCH`): a command that never ends would hold up every one after it. */
+export const ANSWER_WITHIN = 50_000;
 
 /**
  * What `document.continue` brings: a file (`path`, `chosen`), or the work of a session without a window (openaec-session
@@ -40,6 +43,8 @@ export interface Link {
   listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<() => void>;
   execute(id: string, params: Params, by: By): Promise<unknown>;
   onCommand(id: string, handler: (params: Params) => unknown): () => void;
+  /** ANSWER_WITHIN, or less in a test. */
+  answerWithin?: number;
 }
 
 const tauri: Link = {
@@ -114,6 +119,14 @@ let current: (() => AgentWindow) | null = null;
 /** Which start is the last: React may start the link again before the first one stopped. */
 let starts = 0, owner = 0;
 
+/** The answer of a command, or an error once it took too long. The command itself may still go on: the session has no way to
+ * stop it. A hand-over is not limited: refusing it while it goes on would give the work twice. */
+function within<T>(work: Promise<T>, limit: number, command: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Paint did not finish ${command} within ${Math.round(limit / 1000)} s. It may still be done: look with document.inspect before you try again.`)), limit); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 /** Every request gets its answer with its ticket, also when the command throws or the answer cannot be sent. */
 async function obey(to: Link, window: () => AgentWindow, { ticket, command, params }: Asked) {
   let answer: { ok: unknown; error: string | null };
@@ -121,7 +134,7 @@ async function obey(to: Link, window: () => AgentWindow, { ticket, command, para
   try {
     if (assistant) {
       window().doing(command);
-      answer = { ok: (await to.execute(command, params ?? {}, 'assistant')) ?? null, error: null };
+      answer = { ok: (await within(to.execute(command, params ?? {}, 'assistant'), to.answerWithin ?? ANSWER_WITHIN, command)) ?? null, error: null };
     } else {
       await window().loaded();
       await window().goOn((params ?? {}) as Continue);

@@ -157,3 +157,14 @@ test('document.continue: what happens with the tabs that are open', () => {
   // One part of a file: Paint has no parts, so it never goes on with another one.
   assert.throws(() => continueStep({ path: 'C:/a.ifcx', chosen: true, part: 'plan 2' }, tabs, touched), /part/);
 });
+
+test('a command that never ends gets an answer after the time limit, and the ones after it go on', async () => {
+  const { link, window, doing, ask } = fake(id => id === 'never.ends' ? new Promise(() => {}) : { did: id });
+  const stop = await startPaintAgent(() => window, { ...link, answerWithin: 30 });
+  const first = await ask({ ticket: 1, command: 'never.ends', params: {} });
+  assert.equal(first?.ticket, 1);
+  assert.match(String(first?.error), /did not finish never\.ends within 0 s\. It may still be done/);
+  assert.deepEqual(await ask({ ticket: 2, command: 'document.info', params: {} }), { ticket: 2, ok: { did: 'document.info' }, error: null });
+  assert.deepEqual(doing, ['never.ends', null, 'document.info', null]);
+  stop();
+});
