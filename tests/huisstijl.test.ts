@@ -60,12 +60,11 @@ test('the logo keeps its shape, bottom right, inside the canvas', () => {
 });
 
 test('the OpenAEC palette is the palette of the app', () => {
+  // App.tsx shows this list itself, with no copy of its own; the 30 colours are those it always had.
   const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const line = /const palette = \[([^\]]*)\]/.exec(source);
-  assert(line);
-  const app = [...line[1].matchAll(/'(#[0-9a-f]{6})'/gi)].map(m => m[1]);
-  assert.equal(app.length, 30);
-  assert.deepEqual(OPENAEC_PALETTE, app);
+  assert.doesNotMatch(source, /const palette = \[/);
+  assert.match(source, /<div className="palette">\{OPENAEC_PALETTE\.map\(/);
+  assert.deepEqual(OPENAEC_PALETTE, ['#36363e', '#ffffff', '#a1a1aa', '#d97706', '#f59e0b', '#ea580c', '#dc2626', '#e11d48', '#9333ea', '#4f46e5', '#2563eb', '#0891b2', '#0d9488', '#16a34a', '#65a30d', '#854d0e', '#78716c', '#e7e5e4', '#fcd34d', '#fed7aa', '#fecaca', '#fbcfe8', '#e9d5ff', '#c7d2fe', '#bfdbfe', '#a5f3fc', '#99f6e4', '#bbf7d0', '#d9f99d', '#d6d3d1']);
 });
 
 test('outside the desktop app the house style is OpenAEC, without asking anything', async () => {
