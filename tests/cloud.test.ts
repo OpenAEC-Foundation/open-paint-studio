@@ -2,6 +2,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { crc32, deflateSync } from 'node:zlib';
 import { request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
@@ -14,6 +15,7 @@ import { fixFills, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, siteAppReadOnlyTools, siteAppToolSchemas, type PaintHost, type SiteAppToolName } from '../src/siteAppTools.js';
 import { renderCanvas, renderPng } from '../services/renderer.js';
 import { configuredKeyDigests, createCloudApi, type CloudApiOptions } from '../services/cloud.js';
+import { standardFormats } from '../services/cloud-tools.js';
 
 /** Every error code the tests expect, in one place: a rename in the service is a change here only. */
 const codes = {
@@ -249,6 +251,38 @@ describe('cloud API', () => {
     });
 
     // loadImage of @napi-rs/canvas ends the whole process (segmentation fault) on a PNG that is cut off after its header.
+    /** A PNG of RGBA rows with every chunk complete and its CRC right, around the given IDAT data. */
+    function pngWith(width: number, height: number, idat: Buffer) {
+      const chunk = (type: string, data: Buffer) => {
+        const length = Buffer.alloc(4), crc = Buffer.alloc(4), typed = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+        length.writeUInt32BE(data.length); crc.writeUInt32BE(crc32(typed));
+        return Buffer.concat([length, typed, crc]);
+      };
+      const header = Buffer.alloc(13);
+      header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 6;
+      return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+    }
+
+    // Checked on Windows here; the Linux binaries of @napi-rs/canvas get only valid PNGs, in the container smoke test of CI.
+    test('a PNG with complete chunks but broken image data (zlib) is refused, and the service goes on', async () => {
+      const packed = deflateSync(Buffer.alloc(16 * (1 + 16 * 4)));
+      const scrambled = Buffer.from(packed); for (let i = 2; i < scrambled.length; i++) scrambled[i] ^= 0x5a;
+      for (const idat of [scrambled, packed.subarray(0, packed.length - 6), Buffer.from('geen zlib')]) {
+        const data = pngWith(16, 16, idat);
+        await expectError(await tool('paint_schalen', { breedte: 8, hoogte: 8, afbeelding: { format: 'png', data } }), 422, codes.notPng);
+        const tekening = { ...newDocument(16, 16, 'x'), operations: [{ type: 'image', data: `data:image/png;base64,${data}` }] };
+        await expectError(await tool('paint_omzetten', { formaat: 'png', tekening }), 422, codes.notPng);
+      }
+      assert.equal((await fetch(`${base}/v1/health`)).status, 200);
+    });
+
+    test('an image over 32 megapixel is refused before it is decoded', async () => {
+      // 6000 × 6000 = 36 megapixel; the image data is never read.
+      const data = pngWith(6000, 6000, Buffer.from('niet gelezen'));
+      const { body } = await expectError(await tool('paint_schalen', { breedte: 8, hoogte: 8, afbeelding: { format: 'png', data } }), 422, codes.tooBig);
+      assert.match(String(body.melding), /32 megapixel/);
+    });
+
     test('a PNG that is cut off is refused, as afbeelding and inside a tekening', async () => {
       const truncated = Buffer.from(png(16, 16), 'base64').subarray(0, 40).toString('base64');
       await expectError(await tool('paint_schalen', { breedte: 8, hoogte: 8, afbeelding: { format: 'png', data: truncated } }), 422, codes.notPng);
@@ -452,6 +486,27 @@ describe('cloud API', () => {
         }
       });
     }
+
+    test('no schema has a format outside JSON Schema (zod adds starts_with), in /v1/tools, OpenAPI or MCP', async () => {
+      const formats = (value: unknown, found: string[] = []): string[] => {
+        if (Array.isArray(value)) value.forEach(item => formats(item, found));
+        else if (value && typeof value === 'object') {
+          for (const [key, item] of Object.entries(value)) {
+            if (key === 'format' && typeof item === 'string') found.push(item);
+            else formats(item, found);
+          }
+        }
+        return found;
+      };
+      const rest = await (await fetch(`${base}/v1/tools`, { headers: auth() })).json();
+      const openapi = await (await fetch(`${base}/v1/openapi.json`)).json();
+      const mcp = await (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { accept: 'application/json, text/event-stream' })).json();
+      for (const [where, value] of [['/v1/tools', rest], ['openapi', openapi], ['mcp', mcp]] as const) {
+        assert.deepEqual(formats(value).filter(format => !standardFormats.has(format)), [], where);
+      }
+      // The data URL of a layer keeps its pattern.
+      assert.ok(JSON.stringify(rest).includes('"pattern":"^data:image'));
+    });
 
     test('plain JSON-RPC: initialize and tools/list in one JSON answer each, without a session', async () => {
       const rpc = (body: unknown) => post('/mcp', body, { accept: 'application/json, text/event-stream' });

@@ -26,20 +26,20 @@ function realPng() {
   return canvas.toBuffer('image/png');
 }
 
-test('a complete PNG passes, with its size', () => {
-  assert.deepEqual(checkPng(realPng()), { width: 16, height: 12 });
-  assert.deepEqual(checkPng(Buffer.concat([signature, header(), pixels, end])), { width: 4, height: 4 });
+test('a complete PNG passes, with its size', async () => {
+  assert.deepEqual(await checkPng(realPng()), { width: 16, height: 12 });
+  assert.deepEqual(await checkPng(Buffer.concat([signature, header(), pixels, end])), { width: 4, height: 4 });
   // Ancillary chunks and an IDAT in parts are fine.
   const [first, second] = [deflateSync(Buffer.alloc(80)).subarray(0, 5), deflateSync(Buffer.alloc(80)).subarray(5)];
-  assert.ok(!('problem' in checkPng(Buffer.concat([signature, header(), chunk('tEXt', Buffer.from('a\0b')), chunk('IDAT', first), chunk('IDAT', second), end]))));
+  assert.ok(!('problem' in await checkPng(Buffer.concat([signature, header(), chunk('tEXt', Buffer.from('a\0b')), chunk('IDAT', first), chunk('IDAT', second), end]))));
 });
 
-test('a PNG cut off anywhere is refused', () => {
+test('a PNG cut off anywhere is refused', async () => {
   const png = realPng();
-  for (let length = 0; length < png.length; length++) assert.ok('problem' in checkPng(png.subarray(0, length)), `cut at ${length}`);
+  for (let length = 0; length < png.length; length++) assert.ok('problem' in await checkPng(png.subarray(0, length)), `cut at ${length}`);
 });
 
-test('a wrong CRC, a missing IDAT or IEND, data after IEND and an odd header are refused', () => {
+test('a wrong CRC, a missing IDAT or IEND, data after IEND and an odd header are refused', async () => {
   const broken = Buffer.from(pixels); broken[broken.length - 1] ^= 1;
   const cases: Record<string, Buffer> = {
     crc: Buffer.concat([signature, header(), broken, end]),
@@ -55,7 +55,25 @@ test('a wrong CRC, a missing IDAT or IEND, data after IEND and an odd header are
     lengthTooLong: Buffer.concat([signature, header(), Buffer.from([0xff, 0xff, 0xff, 0xff]), Buffer.from('IDAT'), end]),
     notPng: Buffer.from('GIF89a'),
   };
-  for (const [name, bytes] of Object.entries(cases)) assert.ok('problem' in checkPng(bytes), name);
+  for (const [name, bytes] of Object.entries(cases)) assert.ok('problem' in await checkPng(bytes), name);
+});
+
+test('image data that is not a complete zlib stream, or too short for the header, is refused', async () => {
+  const raw = Buffer.alloc(4 * (1 + 4 * 4)), packed = deflateSync(raw);
+  const scrambled = Buffer.from(packed); for (let i = 2; i < scrambled.length; i++) scrambled[i] ^= 0x5a;
+  const cases: Record<string, Buffer> = {
+    garbage: chunk('IDAT', Buffer.from('dit is geen zlib')),
+    scrambled: chunk('IDAT', scrambled),
+    cut: chunk('IDAT', packed.subarray(0, packed.length - 6)),
+    short: chunk('IDAT', deflateSync(raw.subarray(0, raw.length - 1))),
+  };
+  for (const [name, idat] of Object.entries(cases)) assert.ok('problem' in await checkPng(Buffer.concat([signature, header(), idat, end])), name);
+  // Interlaced (Adam7): 4 × 4 RGBA has 71 bytes of rows over its passes.
+  const interlaced = header(); interlaced[8 + 12] = 1;
+  const fixCrc = (part: Buffer) => { part.writeUInt32BE(crc32(part.subarray(4, part.length - 4)), part.length - 4); return part; };
+  fixCrc(interlaced);
+  assert.deepEqual(await checkPng(Buffer.concat([signature, interlaced, chunk('IDAT', deflateSync(Buffer.alloc(71))), end])), { width: 4, height: 4 });
+  assert.ok('problem' in await checkPng(Buffer.concat([signature, interlaced, chunk('IDAT', deflateSync(Buffer.alloc(70))), end])));
 });
 
 test('renderPng refuses a drawing with a cut-off image instead of crashing', async () => {

@@ -122,7 +122,7 @@ jobs:
             local out code
             out=$(mktemp)
             code=$(curl -sS -o "$out" -w '%{http_code}' -H "Authorization: Bearer $key" -H 'Content-Type: application/json' --data-binary @- "$base/v1/tools/$1" <<< "$2")
-            if [ "$code" != 200 ]; then echo "::error::POST /v1/tools/$1: expected 200, got $code: $(head -c 300 "$out")"; exit 1; fi
+            if [ "$code" != 200 ]; then echo "::error::POST /v1/tools/$1: expected 200, got $code: $(head -c 300 "$out")" >&2; exit 1; fi
             cat "$out"
           }
           # Text on a 200 x 80 drawing, then that drawing as a PNG: it must have dark pixels, so a font was found.

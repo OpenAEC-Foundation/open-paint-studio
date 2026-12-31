@@ -26,7 +26,7 @@ export const cloudToolNames: readonly string[] = [...appTools, 'paint_omzetten']
 
 /** Like the editor: what a new drawing gets when a shape has no color or size of its own. */
 const settings = { tool: 'brush', color: '#1C1917', size: 8, opacity: 1, filled: false } as const;
-const MAX_PIXELS = 8_388_608, MAX_SIDE = 4096, MAX_SOURCE_PIXELS = 64_000_000;
+const MAX_PIXELS = 8_388_608, MAX_SIDE = 4096, MAX_SOURCE_PIXELS = 32_000_000;
 
 const imageInputSchema = z.object({
   format: z.literal('png').describe('alleen png'),
@@ -35,12 +35,21 @@ const imageInputSchema = z.object({
 }).strict();
 const convertSchema = z.object({ formaat: z.enum(['png', 'svg']).describe('png: de afbeelding; svg: de vormen als vectoren') }).strict();
 
+/** The formats of JSON Schema itself. zod adds its own (`starts_with` next to the pattern of a data URL); clients reject those. */
+export const standardFormats: ReadonlySet<string> = new Set(['date-time', 'date', 'time', 'duration', 'email', 'idn-email', 'hostname', 'idn-hostname',
+  'ipv4', 'ipv6', 'uri', 'uri-reference', 'iri', 'iri-reference', 'uuid', 'uri-template', 'json-pointer', 'relative-json-pointer', 'regex']);
+function withoutOwnFormats(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutOwnFormats);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).filter(([key, item]) => !(key === 'format' && typeof item === 'string' && !standardFormats.has(item)))
+    .map(([key, item]) => [key, withoutOwnFormats(item)]));
+}
 const jsonSchema = (schema: z.ZodType) => {
-  const { $schema: _ignored, ...rest } = z.toJSONSchema(schema, { io: 'input' }) as Record<string, unknown>;
+  const { $schema: _ignored, ...rest } = withoutOwnFormats(z.toJSONSchema(schema, { io: 'input' })) as Record<string, unknown>;
   return rest;
 };
 const drawingJsonSchema = { ...jsonSchema(documentSchema), description: 'Een Paint-tekening (openaec-paint, zoals in een .ifcx- of conceptbestand van de app).' };
-const imageJsonSchema = { ...jsonSchema(imageInputSchema), description: 'Een afbeelding: { format: "png", data: "<base64>", name? }, hoogstens 8 megapixel (groter wordt verkleind).' };
+const imageJsonSchema = { ...jsonSchema(imageInputSchema), description: 'Een afbeelding: { format: "png", data: "<base64>", name? }, hoogstens 32 megapixel; groter dan 8 megapixel wordt verkleind.' };
 const inputNote = ' Geef de tekening mee als `tekening` (een Paint-tekening) of als `afbeelding` (PNG, base64).';
 const outputNote = ' Het antwoord bevat de nieuwe `tekening`, of bij een afbeelding de nieuwe `afbeelding` (PNG).';
 
@@ -152,9 +161,9 @@ async function imageDocument(input: unknown): Promise<PaintDocument> {
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw notPng();
   const bytes = Buffer.from(data, 'base64');
   // loadImage ends the whole process on a PNG that is cut off: every chunk is checked first.
-  const original = checkPng(bytes);
+  const original = await checkPng(bytes, { maxPixels: MAX_SOURCE_PIXELS });
   if ('problem' in original) throw notPng();
-  if (original.width * original.height > MAX_SOURCE_PIXELS) throw new ApiError(422, 'TE_GROOT', 'De afbeelding is groter dan 64 megapixel.', 'Stuur een kleinere afbeelding.');
+  if (original.width * original.height > MAX_SOURCE_PIXELS) throw new ApiError(422, 'TE_GROOT', 'De afbeelding is groter dan 32 megapixel.', 'Stuur een kleinere afbeelding.');
   let image;
   try { image = await loadImage(bytes); } catch { throw notPng(); }
   const scale = Math.min(1, MAX_SIDE / original.width, MAX_SIDE / original.height, Math.sqrt(MAX_PIXELS / (original.width * original.height)));
@@ -167,16 +176,16 @@ async function imageDocument(input: unknown): Promise<PaintDocument> {
 }
 
 /** The images in a drawing (image layers and fixed fills) must be complete PNGs, for the same reason as above. */
-function checkLayers(doc: PaintDocument) {
-  doc.operations.forEach((op, i) => {
+async function checkLayers(doc: PaintDocument) {
+  for (const [i, op] of doc.operations.entries()) {
     const image = embeddedImage(op, doc);
-    if (!image) return;
-    const png = checkPng(Buffer.from(image.data.slice('data:image/png;base64,'.length), 'base64'));
+    if (!image) continue;
+    const png = await checkPng(Buffer.from(image.data.slice('data:image/png;base64,'.length), 'base64'), { maxPixels: MAX_PIXELS });
     if ('problem' in png) {
       throw new ApiError(422, 'GEEN_PNG', `tekening.operations.${i}.${op.type === 'image' ? 'data' : 'region.data'} is geen volledig PNG-bestand (${png.problem}).`,
         'Sla de tekening opnieuw op in Open Paint Studio, of laat deze laag weg.');
     }
-  });
+  }
 }
 
 /**
@@ -207,7 +216,7 @@ export async function runCloudTool(name: string, input: unknown): Promise<CloudT
     const parsed = documentSchema.safeParse(tekening);
     if (!parsed.success) throw invalid('ONGELDIGE_TEKENING', parsed.error, 'tekening');
     start = parsed.data;
-    checkLayers(start);
+    await checkLayers(start);
   } else start = await imageDocument(afbeelding);
 
   try {

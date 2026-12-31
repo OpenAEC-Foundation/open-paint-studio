@@ -19,7 +19,7 @@ export async function renderCanvas(document: PaintDocument): Promise<Canvas> {
     if (embedded) {
       const bytes = Buffer.from(embedded.data.slice('data:image/png;base64,'.length), 'base64');
       // loadImage ends the process on a PNG that is cut off: check every chunk first.
-      const png = checkPng(bytes);
+      const png = await checkPng(bytes, { maxPixels: 8_388_608 });
       if ('problem' in png) throw new Error('Invalid PNG');
       const { width: w, height: h } = png;
       if (w < 1 || h < 1 || w > 4096 || h > 4096 || w * h > 8_388_608) throw new Error('Embedded image exceeds canvas limits');

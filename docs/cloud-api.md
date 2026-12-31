@@ -19,7 +19,7 @@ This is not the local desktop API on `127.0.0.1:47831` (documents stored in `.pa
 Every tool takes its own parameters plus **exactly one** of:
 
 - `tekening`: a Paint document, the JSON the app stores (`"format": "openaec-paint"`, see [desktop API](API.md) for an example);
-- `afbeelding`: `{ "format": "png", "data": "<base64>", "name": "foto.png" }` (`name` is optional).
+- `afbeelding`: `{ "format": "png", "data": "<base64>", "name": "foto.png" }` (`name` is optional). At most 32 megapixel (larger: 422 `TE_GROOT`); like opening it in the app, an image over 4096 px a side or 8 megapixel is scaled down to fit.
 
 The answer always has `resultaat`, what the tool says about the image. Beside it:
 
@@ -74,6 +74,7 @@ Never share the key itself, and never put it in a URL. Use TLS in front of the s
 
 | Limit | Value |
 | --- | --- |
+| Image (`afbeelding`) | 32 megapixel; scaled down to at most 4096 px a side and 8 megapixel |
 | Request body | 2 MiB (2,097,152 bytes; base64 makes a file a third larger: a PNG of at most about 1.5 MB) |
 | Requests at the same time | 2; a third gets a 503 at once, with `Retry-After` |
 | Time per request | 30 seconds, then a 504 |
