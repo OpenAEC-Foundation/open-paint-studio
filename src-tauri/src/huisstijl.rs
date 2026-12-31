@@ -28,7 +28,13 @@ fn open(root: &Path, path: &Path, allowed: impl Fn(&Path) -> bool) -> Result<Ins
 /// The main logo of the chosen house style as a data URL: the webview cannot read the folder itself.
 fn logo(root: &Path) -> Option<String> {
     use base64::Engine;
-    let path = active(root)?.summary.logo?;
+    let installed = active(root)?;
+    // A brand.yaml on a shared drive may name a file elsewhere (`../`, an absolute path, a link): only a file inside its
+    // own folder. Both paths are canonicalised, so on Windows both have the `\\?\` prefix.
+    let path = installed.summary.logo?.canonicalize().ok()?;
+    if !path.starts_with(installed.dir.canonicalize().ok()?) {
+        return None;
+    }
     let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => "image/png",
         "svg" => "image/svg+xml",
@@ -127,6 +133,26 @@ mod tests {
         assert_eq!(open(&root, &example().join("logos/main.png"), anything).unwrap_err(), "not_brand_yaml");
         assert!(open(&root, &example().join("ontbreekt"), anything).is_err());
         assert!(active(&root).is_none());
+    }
+
+    #[test]
+    fn a_logo_outside_the_folder_is_not_read() {
+        let company = temp_root("buiten");
+        std::fs::create_dir_all(company.join("map/logos")).unwrap();
+        let png = std::fs::read(example().join("logos/main.png")).unwrap();
+        std::fs::write(company.join("buiten.png"), &png).unwrap();
+        std::fs::write(company.join("map/logos/main.png"), &png).unwrap();
+        let outside = company.join("buiten.png").to_string_lossy().replace('\\', "/");
+        for (main, readable) in [("../buiten.png", false), (outside.as_str(), false), ("logos/main.png", true)] {
+            let root = temp_root("buiten-root");
+            std::fs::write(company.join("map/brand.yaml"), format!("brand:\n  name: Buiten\nlogos:\n  main: '{main}'\n")).unwrap();
+            let installed = open(&root, &company.join("map"), anything).unwrap();
+            // The crate keeps the logo in the summary, as it is a file; only the command refuses to read it.
+            assert!(installed.summary.logo.is_some(), "{main}");
+            assert_eq!(logo(&root).is_some(), readable, "{main}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let _ = std::fs::remove_dir_all(&company);
     }
 
     #[test]
