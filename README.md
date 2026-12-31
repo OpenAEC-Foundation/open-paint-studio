@@ -32,7 +32,7 @@ The Forge dark theme with all objects selected using Ctrl+A.
 - Several drawings in one window, each in its own tab with its own undo steps, file and draft. New and Open use a new tab; closing one asks first when it has changes that are not in a file.
 - Undo/redo (40 recent document states), Ctrl+wheel zoom, middle-button drag to pan, pixel grid and local draft recovery using IndexedDB.
 - Ctrl+A selects all objects together for moving, resizing or deleting; text fields retain normal text selection.
-- The house style of your company in the desktop app, shared with the other OpenAEC tools: from a folder with a `brand.yaml`, or from a SuperCloud environment with an OpenAEC account. Its colors join the palette, and its logo goes in the drawing as an object or as a watermark.
+- The house style of your company in the desktop app, shared with the other OpenAEC tools: from a folder with a `brand.yaml`, or from a SuperCloud environment with an OpenAEC account. Its colors join the palette, and its logo goes in the drawing as an object or as a watermark. In the Snap, signing in first needs `sudo snap connect open-paint-studio:password-manager-service`; without it, use the folder.
 - Dutch and English; the OpenAEC-Blueprint themes light, dark, Blueprint, high contrast dark and high contrast light. Fonts are bundled for offline use.
 
 ## Run

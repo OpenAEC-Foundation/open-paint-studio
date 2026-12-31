@@ -29,9 +29,11 @@ see [The SuperCloud workplace](#the-supercloud-workplace).
 
 The desktop app works completely without an account. You can sign in with an
 OpenAEC account for one thing: fetching the house style of your company (its
-logo and colours) from a SuperCloud environment. That starts only when you
-click **Sign in** in the House style window; a folder with the house style
-works without an account. Your drawings are never sent along.
+logo and colours) from a SuperCloud environment. Signing in starts only when
+you click **Sign in** in the House style window. The sign-in is shared with the
+other OpenAEC tools: if you are signed in, also through another tool, opening
+that window already asks your environment for its trade names. A folder with the
+house style works without an account. Your drawings are never sent along.
 
 The app collects no usage
 statistics, no crash reports and no identifiers, and sends nothing in the
@@ -101,7 +103,7 @@ An `.ifcx` file from another tool keeps that tool's header.
 | --- | --- | --- |
 | A draft of every open tab: the drawing with its images and, for a drawing from an `.ifcx` file, that file's path, name and text | IndexedDB database `openaec-paint` | to restore your work after a crash or restart |
 | Theme and language | `localStorage` keys `paint-theme` and `paint-language` | to start with your settings |
-| Your sign-in, only when you sign in: the tokens, which also hold your name, e-mail address and environments | the credential store of your system (Windows Credential Manager, macOS Keychain, Secret Service on Linux), service `eu.openaec.account` | to stay signed in, in every OpenAEC tool on this computer |
+| Your sign-in, only when you sign in: the tokens, which also hold your name, e-mail address and environments | the credential store of your system (Windows Credential Manager, macOS Keychain, Secret Service on Linux), service `eu.openaec.account` | to stay signed in, in every OpenAEC tool on this computer. Tokens that are too long for the Windows Credential Manager (an account with many environments) stay in the memory of Paint only, until you close it |
 | The house style you fetched, with the company details your role may see (for an administrator possibly the Chamber of Commerce number and IBAN), and which house style is chosen (`actief.json`) | `%LOCALAPPDATA%\OpenAEC\huisstijl`, `~/Library/Caches/OpenAEC/huisstijl` or `~/.cache/openaec/huisstijl` | to use it without internet, in every OpenAEC tool on this computer |
 
 The first two live in the data folder of the app window, under the app identifier
@@ -114,6 +116,10 @@ The first two live in the data folder of the app window, under the app identifie
   `~/snap/open-paint-studio/current/.local/share/org.openaec.paint-studio/`
 - **macOS:** the app data that macOS keeps for the system webview of the app
   with identifier `org.openaec.paint-studio`.
+
+The Snap may not use the credential store until you allow it yourself, with
+`sudo snap connect open-paint-studio:password-manager-service`. Without that
+you cannot sign in there; a folder with the house style works.
 
 To delete it:
 
@@ -207,9 +213,10 @@ about data in a SuperCloud environment go to the customer that owns it.
 - Build the app from this repository; the release workflow builds the
   installers from the same source.
 - Watch the network traffic of the app with a firewall or a proxy: without
-  clicking the link above and without signing in, Paint itself makes no
-  connection. The WebView2 or
-  WebKit runtime may contact its own vendor (for example for its updates);
+  clicking the link above, and as long as you are not signed in with an OpenAEC
+  account in Paint or another OpenAEC tool, Paint itself makes no connection.
+  When you are signed in, it only does so from the House style window. The
+  WebView2 or WebKit runtime may contact its own vendor (for example for its updates);
   Paint does not control that.
 
 ## Contact
