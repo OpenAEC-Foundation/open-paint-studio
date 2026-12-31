@@ -310,17 +310,28 @@ let current: PaintDocument = newDocument();
 let placesInFile: Places = places;
 let host: Context = {};
 
-/** A few of the last ones, the oldest first: memory stays small, also when every one holds a photo. */
-function keep<T>(list: Map<string, T>, key: string, value: T, most: number) {
+/** How many characters the lists below keep together, at most: what they keep stays small, also when each holds a photo. */
+const KEPT_CHARACTERS = 100_000_000;
+const charactersOf = (key: string, value: string | { text: string }) => key.length + (typeof value === 'string' ? value : value.text).length;
+/** A few of the last ones, the oldest first, and the newest always: fewer when they are large (KEPT_CHARACTERS). */
+function keep<T extends string | { text: string }>(list: Map<string, T>, key: string, value: T, most: number) {
   list.delete(key); list.set(key, value);
-  for (const old of list.keys()) { if (list.size <= most) break; list.delete(old); }
+  let characters = 0;
+  for (const [one, kept] of list) characters += charactersOf(one, kept);
+  for (const [old, kept] of list) {
+    if (list.size <= most && characters <= KEPT_CHARACTERS || old === key) break;
+    list.delete(old); characters -= charactersOf(old, kept);
+  }
 }
 /**
- * The picture of the whole of the last few drawings, by what they look like. `inFiles`: the picture that came with a text
- * that was opened, a file or the text of a step the session went back to. `rendered`: made for a file, so that saving
- * again renders nothing. Only a write for a file renders (see write).
+ * The picture of the whole. `inFile`: the one that came with the text the drawing in front was opened from (a file, or the
+ * step the session went back to, after undo or in another tab), with the text of that drawing without it (plainOf). It is
+ * of that drawing alone: a picture in a file can be old, so another drawing that looks the same, such as a new one, does
+ * not get it. `rendered`: the last few made for a file, by what the drawing looks like, so that saving again renders
+ * nothing. Only a write for a file renders (see write).
  */
-const inFiles = new Map<string, string>(), rendered = new Map<string, string>();
+let inFile: { plain: string; uri: string } | undefined;
+const rendered = new Map<string, string>();
 const look = (doc: PaintDocument) => JSON.stringify([doc.width, doc.height, doc.background, doc.operations]);
 /**
  * The files that were opened and are no .ifcx (an .ifcxb, an image), by the text the session keeps of the drawing:
@@ -340,7 +351,7 @@ export function told(): () => void {
 /** What the host has: a renderer and the rest of the context. Without one, what needs pixels says it needs the app. */
 export function provide(context: Partial<Context>): void {
   host = { ...host, ...context };
-  inFiles.clear(); rendered.clear();
+  inFile = undefined; rendered.clear();
 }
 /** The drawing in front. */
 export const currentDocument = (): PaintDocument => current;
@@ -351,6 +362,7 @@ export function create(): void {
   current = newDocument();
   placesInFile = places;
   origin = '';
+  inFile = undefined;
 }
 
 /** The .ifcx of the drawing without the picture of the whole: what is written without a renderer, and the key of `sources`. */
@@ -373,10 +385,12 @@ export async function open(text: string, kind: string): Promise<void> {
   const content = text.startsWith('data:') ? await textOfIfcx(bytesOf(text)) : text;
   const { doc, file } = await openProject(content, render('Opening a drawing with an unfinished fill'));
   // The picture in the file is that of this drawing, as the app takes it too (project.ts): saving it unchanged renders nothing.
-  if (host.render && file.uri) keep(inFiles, look(doc), file.uri, 3);
-  if (kind === 'ifcxb') keep(sources, (await plainOf(doc, file.places)).plain, { kind, text }, 4);
+  const uri = host.render ? file.uri : undefined;
+  const plain = uri || kind === 'ifcxb' ? (await plainOf(doc, file.places)).plain : '';
+  if (kind === 'ifcxb') keep(sources, plain, { kind, text }, 4);
   current = doc;
   placesInFile = file.places;
+  inFile = uri ? { plain, uri } : undefined;
   if (kind === 'ifcxb') origin = kind;
 }
 /** An image as a new drawing of one image object, as the app opens one (App.tsx, openFile). */
@@ -391,6 +405,7 @@ async function openImage(text: string, kind: string, name?: string) {
   keep(sources, (await plainOf(doc, places)).plain, { kind, text }, 4);
   current = doc;
   placesInFile = places;
+  inFile = undefined;
   origin = kind;
 }
 
@@ -419,9 +434,8 @@ export async function write(kind: string): Promise<string> {
 async function ifcxText(drawing: PaintDocument, at: Places, forFile: boolean): Promise<string> {
   const { doc, file, plain } = await plainOf(drawing, at);
   if (!host.render) return plain;
-  const key = look(doc);
-  let uri = inFiles.get(key);
-  if (uri === undefined && forFile) keep(rendered, key, uri = rendered.get(key) ?? (await host.render(doc)).toDataURL('image/png'), 3);
+  let uri = inFile?.plain === plain ? inFile.uri : undefined;
+  if (uri === undefined && forFile) { const key = look(doc); keep(rendered, key, uri = rendered.get(key) ?? (await host.render(doc)).toDataURL('image/png'), 3); }
   if (uri === undefined) return plain;
   return JSON.stringify({ ...file, data: file.data.map(node => node.path === at.image ? { ...node, attributes: { [rasterAttribute]: { ...(node.attributes as Record<string, object>)[rasterAttribute], uri } } } : node) });
 }
@@ -451,6 +465,7 @@ function canvasNew(params: Params): null {
   current = withIds({ ...newDocument(width, height, name), background: background ?? '#ffffff' });
   placesInFile = places;
   origin = '';
+  inFile = undefined;
   return null;
 }
 

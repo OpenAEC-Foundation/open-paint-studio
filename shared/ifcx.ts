@@ -216,10 +216,27 @@ export async function ifcxbBytes(text: string): Promise<Uint8Array> {
 async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'function' && typeof Blob === 'function') return boundedBytes(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')));
   const { Gunzip } = await import('fflate'), chunks: Uint8Array[] = [], step = 16_384;
-  let length = 0;
-  const unpack = new Gunzip(chunk => { length += chunk.length; if (length > maxBytes) throw tooLarge(); chunks.push(chunk); });
-  // A bit at a time: one step of 16 kB unpacks to at most about 16 MB.
-  for (let at = 0; at < bytes.length; at += step) unpack.push(bytes.subarray(at, at + step), at + step >= bytes.length);
+  // fflate does not check what each part (member) of the file ends with: the CRC-32 and the length of what it unpacks to.
+  // A browser does, so a file that is cut off, also in those last 8 bytes, does not open here either.
+  let length = 0, crc = 0xffffffff, size = 0;
+  const damaged = () => new Error('This .ifcxb is damaged or cut off.');
+  const ends = (end: number) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset + end - 8, 8);
+    if (end < 8 || view.getUint32(0, true) !== (crc ^ 0xffffffff) >>> 0 || view.getUint32(4, true) !== size >>> 0) throw damaged();
+    crc = 0xffffffff; size = 0;
+  };
+  const unpack = new Gunzip(chunk => {
+    length += chunk.length; if (length > maxBytes) throw tooLarge();
+    for (let i = 0; i < chunk.length; i++) crc = crcTable[(crc ^ chunk[i]) & 255] ^ (crc >>> 8);
+    size += chunk.length; chunks.push(chunk);
+  });
+  // Where the next part starts, the one before it has ended: all it unpacks to has been given.
+  unpack.onmember = ends;
+  try {
+    // A bit at a time: one step of 16 kB unpacks to at most about 16 MB.
+    for (let at = 0; at < bytes.length; at += step) unpack.push(bytes.subarray(at, at + step), at + step >= bytes.length);
+  } catch (error) { throw error instanceof Error && error.message === tooLarge().message ? error : damaged(); }
+  ends(bytes.length);
   const all = new Uint8Array(length); let offset = 0;
   for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; }
   return all;

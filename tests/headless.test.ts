@@ -141,6 +141,17 @@ test('an image file becomes a PNG within the limits of the app', async () => {
   for (const bytes of [small.toBuffer('image/png'), jpeg, small.toBuffer('image/webp'), gif, bmp]) await assert.rejects(decode(bytes.subarray(0, bytes.length * .8)), /damaged or cut off/);
   for (const bytes of [png(40, 20, new Uint8Array(300)), Buffer.alloc(0), Buffer.from('x')]) await assert.rejects(decode(bytes), /damaged or cut off/);
   for (const bytes of [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), Buffer.from('II*\0abcdefgh')]) await assert.rejects(decode(bytes), /needs the app/);
+  // A PNG whose first bytes changed, as when it went through something that writes text, is a damaged PNG.
+  const whole = small.toBuffer('image/png'), unix = Buffer.concat([whole.subarray(0, 4), Buffer.from('\n\x1a\n'), whole.subarray(8)]);
+  for (const bytes of [unix, Buffer.concat([Buffer.from([0]), whole.subarray(1)])]) await assert.rejects(decode(bytes), { message: 'This image is damaged or cut off' });
+  // As tall as 64 megapixels allow, but more than libpng reads on a side: that, and not that it is damaged.
+  await assert.rejects(decode(png(1, 64_000_000, new Uint8Array(64_000_000 * 5))), { message: 'Image exceeds 1,000,000 pixels on a side' });
+  // No memory for the pixels: that, and not that it is damaged.
+  const kit = await loadCanvasKit(kitFile('js').toString('utf8'), kitFile('wasm')) as unknown as { _malloc(size: number): number }, own = kit._malloc;
+  const short = makeRenderer(kit as never, name => fontFile(fonts[name]));
+  kit._malloc = size => size > 1_000_000 ? 0 : own(size);
+  try { await assert.rejects(short.decode(png(1000, 1000, new Uint8Array(1000 * 4001))), { message: 'The image could not be read: there is not enough memory for it.' }); } finally { kit._malloc = own; }
+  assert.equal((await short.decode(png(1000, 1000, new Uint8Array(1000 * 4001)))).width, 1000);
 });
 
 test('a drawing with a broken image says so, and the memory of Skia does not grow', async () => {
@@ -198,4 +209,13 @@ test('the program without a window: a save of a drawing with text, and an image 
   other.run('canvas.opening', { name: 'Gevel noord' });
   other.call('open', `data:;base64,${picture(40, 20).toBuffer('image/png').toString('base64')}`, 'png');
   assert.equal(other.run('document.inspect').name, 'Gevel noord');
+});
+
+test('the program without a window: when CanvasKit cannot start, the next command starts it again', async () => {
+  // As when the engine has no memory for the one of CanvasKit: a RangeError, no RuntimeError of WebAssembly.
+  const { call, run } = bareEngine(programBundle(), { before: 'let refused = 1; WebAssembly.Instance = new Proxy(WebAssembly.Instance, { construct(target, args) { if (refused-- > 0) throw new RangeError("WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance"); return new target(...args); } });' });
+  call('create');
+  run('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 20, y: 20 }, to: { x: 200, y: 150 }, color: '#2563eb', filled: true }] });
+  assert.throws(() => run('document.preview', { format: 'png', size: 100 }), /not enough memory to start the renderer/);
+  assert.match(run('document.preview', { format: 'png', size: 100 }).image, /^data:image\/png;base64,/);
 });

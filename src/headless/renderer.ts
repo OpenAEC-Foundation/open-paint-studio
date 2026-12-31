@@ -9,6 +9,8 @@ import { imageHeader, wholePng } from './images.js';
 
 export type PixelFormat = 'png' | 'jpeg' | 'webp';
 const MAX_PIXELS = 8_388_608, MAX_SIDE = 4096;
+/** What libpng of CanvasKit reads at most on a side. */
+const MOST_ON_A_SIDE = 1_000_000;
 
 export function makeRenderer(kit: CanvasKit, fonts: Fonts) {
   const type = new Typesetter(kit, fonts);
@@ -104,7 +106,15 @@ export function makeRenderer(kit: CanvasKit, fonts: Fonts) {
     const header = imageHeader(bytes);
     if (!header) throw new Error('Opening this kind of image needs the app: without it Paint reads PNG, JPEG, WebP, GIF and BMP.');
     if (header.width * header.height > 64_000_000) throw new Error('Image exceeds 64 megapixels');
-    const image = (header.kind !== 'PNG' || wholePng(bytes)) && kit.MakeImageFromEncoded(bytes);
+    // libpng reads no more than this; the other kinds are not even that large.
+    if (header.width > MOST_ON_A_SIDE || header.height > MOST_ON_A_SIDE) throw new Error('Image exceeds 1,000,000 pixels on a side');
+    if (header.kind === 'PNG' && !wholePng(bytes)) throw new Error('This image is damaged or cut off');
+    // Room for the file and its pixels, first: Skia gives no image when it has none, as when the file is damaged, and
+    // CanvasKit would copy the file to nowhere.
+    const heap = kit as unknown as { _malloc(size: number): number; _free(at: number): void }, room = heap._malloc(bytes.length + header.width * header.height * 4);
+    if (!room) throw new Error('The image could not be read: there is not enough memory for it.');
+    heap._free(room);
+    const image = kit.MakeImageFromEncoded(bytes);
     if (!image) throw new Error('This image is damaged or cut off');
     try {
       const [w, h] = [image.width(), image.height()], scale = Math.min(1, MAX_SIDE / w, MAX_SIDE / h, Math.sqrt(MAX_PIXELS / (w * h)));

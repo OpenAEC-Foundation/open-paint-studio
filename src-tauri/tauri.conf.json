@@ -35,6 +35,7 @@
     "resources": {
       "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
       "../public/licenses/CanvasKit-LICENSE.txt": "licenses/CanvasKit-LICENSE.txt",
+      "../public/licenses/CanvasKit-THIRD-PARTY.txt": "licenses/CanvasKit-THIRD-PARTY.txt",
       "../public/licenses/Liberation-OFL.txt": "licenses/Liberation-OFL.txt",
       "../openaec/LICENSE-LGPL-3.0": "licenses/LICENSE-LGPL-3.0",
       "../openaec/LICENSE-GPL-3.0": "licenses/LICENSE-GPL-3.0"

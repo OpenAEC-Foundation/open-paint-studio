@@ -148,9 +148,11 @@ fn as_in(ours: &str, path: &Path) -> Result<String, String> {
 struct Headless {
     session: Session,
     asked: Asked,
-    /// The files whose drawing the session compares with what the module wrote when it opened them, or saved them without a
+    /// The files whose drawing the session compares with what the module wrote when it read them, or saved them without a
     /// new picture: saving one of them unchanged writes that same text again, so not one byte of the file changes. After a
-    /// save with a picture the session compares with that one, so the next save has the picture too.
+    /// save with a picture the session compares with that one, so the next save has the picture too. Only a `file.open`
+    /// that read the file puts one here: one that only showed the tab of the file, with its changes, does not; a document
+    /// of another session (`CONTINUE`) has what that session compares with, so it takes one out.
     as_opened: HashSet<PathBuf>,
     /// An assistant gives no path to another computer; None for the person (src/remote_paths.rs).
     roots: Option<Vec<PathBuf>>,
@@ -202,9 +204,11 @@ impl Host for Headless {
             }
         }
         if let (Ok(_), Some(path)) = (&done, path) {
-            if id == "file.open" || saving && picture == Picture::Step {
+            // Read, the document is as it is in the file: nothing unsaved. Only shown, it still has its changes.
+            let read = id == "file.open" && !self.session.front().unsaved;
+            if read || saving && picture == Picture::Step {
                 self.as_opened.insert(path);
-            } else if saving {
+            } else if saving || id == CONTINUE {
                 self.as_opened.remove(&path);
             }
         }
@@ -505,6 +509,29 @@ mod tests {
         let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["data"][0]["attributes"]["fake::drawing"]["objects"], 0);
         assert_eq!(picture(&path), json!("picture of 0 objects"));
+        _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn opening_a_file_that_is_open_with_changes_only_shows_it_and_its_picture_stays() {
+        let (mut host, _) = counting();
+        let folder = folder("shown");
+        let path = folder.join("plan.ifcx");
+        let at = json!({ "path": path });
+        host.execute("draw.shapes", &json!({ "shapes": [] })).unwrap();
+        host.execute("file.saveAs", &at).unwrap();
+        host.execute("file.open", &at).unwrap();
+        host.execute("draw.shapes", &json!({ "shapes": [] })).unwrap();
+        host.execute("file.save", &json!({})).unwrap();
+        assert_eq!(picture(&path), json!("picture of 2 objects"));
+        // With changes, file.open only shows the file: the session still compares with the save that had a picture.
+        host.execute("draw.shapes", &json!({ "shapes": [] })).unwrap();
+        host.execute("file.open", &at).unwrap();
+        assert!(host.front().unsaved);
+        host.execute("edit.undo", &json!({})).unwrap();
+        assert!(!host.front().unsaved);
+        host.execute("file.save", &json!({})).unwrap();
+        assert_eq!(picture(&path), json!("picture of 2 objects"));
         _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -676,3 +676,89 @@ test('told: what paint-cli said for the next write counts again when module.ts t
     assert.equal(readIfcxText(await write('ifcx')).uri, undefined);
   } finally { provide({ render: undefined }); }
 });
+
+test('the picture in a file stays with the drawing that was opened from it: a new drawing that looks the same gets its own', async () => {
+  provide({ render });
+  try {
+    // An empty white drawing of 1200 × 800 whose file has a red picture: an old one, as files can have.
+    const red = async (doc: PaintDocument) => { const canvas = createCanvas(doc.width, doc.height), paint = canvas.getContext('2d'); paint.fillStyle = '#ff0000'; paint.fillRect(0, 0, doc.width, doc.height); return canvas as unknown as RenderedCanvas; };
+    const fileOf = async (doc: PaintDocument) => (await projectText(doc, null, red, async () => { throw new Error('nothing to merge'); })).text;
+    const corner = async (uri: string | undefined) => { const canvas = createCanvas(1, 1); canvas.getContext('2d').drawImage(await loadImage(Buffer.from(uri!.split(',')[1], 'base64')), 0, 0); return [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data]; };
+    // The second has no id of its own and is named as a new drawing is: without its picture it is the text of a new drawing.
+    for (const file of [await fileOf(withIds(newDocument())), await fileOf(newDocument())]) {
+      const stored = readIfcxText(file).uri;
+      for (const make of [() => runInFront('canvas.new', { name: 'Nieuw' }), () => runInFront('canvas.new', {}), async () => { create(); }]) {
+        await open(file, 'ifcx');
+        const step = await write('ifcx');
+        assert.equal(readIfcxText(step).uri, stored, 'the drawing of the file keeps the picture of the file');
+        await make();
+        assert.equal(readIfcxText(await write('ifcx')).uri, undefined, 'a step of the new drawing has no picture');
+        await runInFront('canvas.forFile', {});
+        const own = readIfcxText(await write('ifcx')).uri;
+        assert.notEqual(own, stored);
+        assert.deepEqual(await corner(own), [255, 255, 255, 255], 'the new drawing gets a picture of its own: white');
+        // Undo, or the tab of the file again: the session opens the text it kept, with the picture in it.
+        await open(step, 'ifcx');
+        assert.equal(await write('ifcx'), step);
+      }
+    }
+  } finally { provide({ render: undefined }); }
+});
+
+test('base64 without fromBase64 of the engine, as in an older WebKitGTK: cut into lines it is read as atob reads it', async () => {
+  const { fromBase64, bytesOfDataUrl } = await import('../shared/base64.js');
+  const own = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+  const bytes = new Uint8Array(200).map((_, i) => i * 37 % 256), plain = Buffer.from(bytes).toString('base64');
+  const atobBytes = (text: string) => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  try {
+    delete (Uint8Array as { fromBase64?: unknown }).fromBase64;
+    for (const text of [plain, plain.replace(/.{76}/g, '$&\r\n'), plain.replace(/.{64}/g, '$&\n') + '\n', ` ${plain.slice(0, 10)}\t${plain.slice(10, 30)}\f${plain.slice(30)} `]) {
+      assert.deepEqual(fromBase64(text), atobBytes(text));
+      assert.deepEqual(fromBase64(text), bytes);
+    }
+    assert.deepEqual(bytesOfDataUrl(`data:image/png;base64,${plain.replace(/.{76}/g, '$&\n')}`), bytes);
+    for (const wrong of ['ab*c', 'a', 'abc\u00a0d']) { assert.throws(() => atob(wrong)); assert.throws(() => fromBase64(wrong), /not base64/); }
+  } finally { if (own) Object.defineProperty(Uint8Array, 'fromBase64', own); }
+});
+
+test('without DecompressionStream: each part of an .ifcxb is checked by its CRC-32 and length, as a browser does', async () => {
+  const text = JSON.stringify({ header: { id: 'x', ifcxVersion: 'ifcx_alpha' }, imports: [], schemas: {}, data: [{ path: 'a', attributes: { note: 'Größe ≥ 3 '.repeat(4000) } }] });
+  const whole = gzipSync(new TextEncoder().encode(text), { mtime: 0 });
+  // In two parts, as gzip can write a file: the text of the two together.
+  const bytes = new TextEncoder().encode(text), half = 17_001;
+  const parts = [gzipSync(bytes.subarray(0, half), { mtime: 0 }), gzipSync(bytes.subarray(half), { mtime: 0 })], two = new Uint8Array(parts[0].length + parts[1].length);
+  two.set(parts[0]); two.set(parts[1], parts[0].length);
+  const wrong = (at: number) => { const copy = whole.slice(); copy[at] ^= 1; return copy; };
+  const firstWrong = two.slice(); firstWrong[parts[0].length - 6] ^= 1; // the CRC-32 of the first part
+  const files = { whole, two, 'cut in the length': whole.subarray(0, whole.length - 2), 'cut in the CRC-32': whole.subarray(0, whole.length - 6), 'without its end': whole.subarray(0, whole.length - 8),
+    'a wrong CRC-32': wrong(whole.length - 8), 'a wrong length': wrong(whole.length - 1), 'the first part wrong': firstWrong, 'more after the end': Uint8Array.from([...whole, 0]) };
+  await withoutStreams(async () => {
+    for (const [what, file] of Object.entries(files)) {
+      if (what === 'whole' || what === 'two') assert.equal(await textOfIfcx(file), text, what);
+      else await assert.rejects(textOfIfcx(file), { message: 'This .ifcxb is damaged or cut off.' }, what);
+    }
+  });
+  // DecompressionStream of Node, as a browser has it, refuses them too.
+  for (const [what, file] of Object.entries(files)) if (what !== 'whole' && what !== 'two') await assert.rejects(textOfIfcx(file), Error, what);
+});
+
+test('without a window: the files kept to write them again are some 100 MB at most together, the newest always', async () => {
+  const tiny = createCanvas(2, 2).toDataURL('image/png');
+  provide({ decode: async () => ({ data: tiny, width: 2, height: 2 }) });
+  try {
+    const file = (fill: number, size: number) => `data:;base64,${Buffer.alloc(size, fill).toString('base64')}`;
+    const steps: string[] = [], files = [1, 2, 3, 4].map(fill => file(fill, 1000));
+    for (const one of files) { await open(one, 'png'); steps.push(await write('ifcx')); }
+    for (const [i, step] of steps.entries()) { await open(step, 'ifcx'); assert.equal(await write('png'), files[i], 'four small ones are kept'); }
+    // Two photos of 40 MB are more than 100 million characters of base64: only the last one stays.
+    const [first, second] = [file(5, 40_000_000), file(6, 40_000_000)];
+    await open(first, 'png'); const firstStep = await write('ifcx');
+    assert.equal(await write('png'), first);
+    await open(second, 'png');
+    assert.equal(await write('png'), second);
+    await open(firstStep, 'ifcx');
+    await assert.rejects(write('png'));
+    await open(steps[3], 'ifcx');
+    await assert.rejects(write('png'));
+  } finally { provide({ decode: undefined }); }
+});

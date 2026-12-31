@@ -12,9 +12,13 @@ import { makeRenderer, type Renderer } from '../headless/renderer.js';
 import * as commands from './commands.js';
 export * from './commands.js';
 
-// CanvasKit starts when something needs a pixel or the width of a text, not before: most commands need neither.
+// CanvasKit starts when something needs a pixel or the width of a text, not before: most commands need neither. When it
+// cannot start, such as without memory for its own, the next command tries again: `paint-cli serve` goes on.
 let starting: Promise<Renderer> | undefined, ready: Renderer | undefined;
-const renderer = () => starting ??= loadCanvasKit(script, bytesOfDataUrl(wasm)).then(kit => ready = makeRenderer(kit, bundledFonts));
+const renderer = () => starting ??= loadCanvasKit(script, bytesOfDataUrl(wasm)).then(kit => ready = makeRenderer(kit, bundledFonts)).catch((error: unknown) => {
+  starting = ready = undefined;
+  throw error instanceof RangeError || error instanceof WebAssembly.RuntimeError ? new Error('The drawing could not be drawn: there is not enough memory to start the renderer.') : error;
+});
 async function draw<T>(use: (renderer: Renderer) => Promise<T>): Promise<T> {
   try { return await use(await renderer()); } catch (error) {
     // Out of memory, mostly. What is left of CanvasKit cannot be trusted: the next command starts another.
