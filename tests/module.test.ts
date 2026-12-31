@@ -1,0 +1,419 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { webcrypto } from 'node:crypto';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { documentSchema, newDocument, withIds, type PaintDocument } from '../shared/document.js';
+import { renderPng } from '../services/renderer.js';
+import { encodeRasterIfcx, places, readIfcxText } from '../shared/ifcx.js';
+import { projectText } from '../src/project.js';
+import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
+import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
+import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, write, type Context, type ExportFormat } from '../src/module/module.js';
+
+async function render(doc: PaintDocument) {
+  const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
+  return canvas as unknown as RenderedCanvas;
+}
+async function capture(doc: PaintDocument, width: number, height: number, type: 'image/png' | 'image/jpeg' = 'image/png') {
+  const canvas = createCanvas(width, height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0, width, height);
+  return type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 80) : canvas.toDataURL('image/png');
+}
+async function pixel(doc: PaintDocument, x: number, y: number) {
+  return Array.from((await render(doc)).getContext('2d')!.getImageData(x, y, 1, 1).data);
+}
+const tool = { color: '#36363e', size: 8, opacity: 1, filled: false, font: 'sans-serif' as const, bold: false };
+const ctx: Context = { render, capture, style: tool };
+/** Runs a command, and checks that the drawing it got stayed as it was. */
+async function run(id: string, params: Record<string, unknown>, doc: PaintDocument, context = ctx) {
+  const before = structuredClone(doc), result = await apply(id, params, doc, context);
+  assert.deepEqual(doc, before, `${id} changed the drawing it got`);
+  return result;
+}
+async function changed(id: string, params: Record<string, unknown>, doc: PaintDocument) {
+  const { doc: next } = await run(id, params, doc);
+  assert.ok(next, `${id} gave no drawing`);
+  return next;
+}
+/** The old assistant tools, as the reference for what the commands do. */
+function siteApp(start: PaintDocument) {
+  const state = { doc: start };
+  const host: PaintHost = {
+    document: () => state.doc, commit(next) { state.doc = next; }, undo: () => false, canUndo: () => false, canRedo: () => false,
+    settings: () => ({ tool: 'brush', color: tool.color, size: tool.size, opacity: tool.opacity, filled: tool.filled }), busy: () => false, render, capture,
+  };
+  return { state, app: createSiteAppTools(host) };
+}
+const drawing = () => changed('draw.shapes', { shapes: [
+  { kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 30 }, color: '#dc2626', filled: true },
+  { kind: 'ellipse', from: { x: 34, y: 4 }, to: { x: 60, y: 30 }, color: '#2563eb', size: 3 },
+  { kind: 'line', from: { x: 0, y: 40 }, to: { x: 63, y: 40 }, color: '#16a34a', size: 2 },
+  { kind: 'text', at: { x: 2, y: 42 }, text: 'AEC', color: '#000000', size: 5, bold: true },
+  { kind: 'brush', points: [{ x: 50, y: 44 }, { x: 60, y: 46 }] },
+] }, newDocument(64, 48, 'Proef'));
+
+// The rules of `the_list` in scripts/check_tool.py of the Blueprint, and of docs/voor-agents.md.
+const IDENTITY = /^[a-z][A-Za-z0-9]*\.[a-z][A-Za-z0-9]*$/;
+const ALWAYS = ['app.folders', 'app.screenshot', 'document.inspect', 'document.preview', 'file.new', 'file.open', 'file.save'];
+const REQUIRED = [...ALWAYS, 'file.saveAs', 'file.close', 'edit.undo', 'edit.redo', 'document.select'];
+type Schema = Record<string, unknown> & { properties?: Record<string, Schema>; items?: Schema; anyOf?: Schema[]; oneOf?: Schema[]; required?: string[] };
+/** Where an assistant has to guess: an object without fields or a list without items, and no example (`guesses`). */
+function guesses(schema: Schema, at: string): string[] {
+  const parts: [Schema, string][] = [...(['anyOf', 'oneOf'] as const).flatMap(name => (schema[name] ?? []).map(part => [part, at] as [Schema, string]))];
+  parts.push(...Object.entries(schema.properties ?? {}).map(([name, field]) => [field, `${at}.${name}`] as [Schema, string]));
+  for (const [name, mark] of [['items', '[]'], ['additionalProperties', '.*']] as const) if (typeof schema[name] === 'object' && schema[name]) parts.push([schema[name] as Schema, at + mark]);
+  const kinds = Array.isArray(schema.type) ? schema.type : [schema.type];
+  const empty = (kinds.includes('object') && !schema.properties && typeof schema.additionalProperties !== 'object') || (kinds.includes('array') && !schema.items);
+  return [...(empty && !schema.examples ? [at] : []), ...parts.flatMap(([part, place]) => guesses(part, place))];
+}
+/** Every parameter, also within objects and lists, has a kind. */
+function kindless(schema: Schema, at: string): string[] {
+  const own = Object.entries(schema.properties ?? {}).flatMap(([name, field]) => [
+    ...(['type', 'enum', 'anyOf', 'oneOf'].some(key => key in field) ? [] : [`${at}.${name}`]), ...kindless(field, `${at}.${name}`),
+  ]);
+  return [...own, ...(schema.items ? kindless(schema.items, `${at}[]`) : [])];
+}
+const words = (text: string) => new Set(text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9:+]+/).filter(Boolean));
+
+test('commands.json: every command is one a person and a program can use (the_list)', () => {
+  const ids = commands.map(command => command.id);
+  assert.deepEqual(ids.filter(id => !IDENTITY.test(id)), [], 'every command is called group.name');
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'no command is there twice');
+  for (const command of commands) {
+    assert.deepEqual(Object.keys(command).filter(key => !['id', 'description', 'params', 'needsApp', 'changes', 'newDocument', 'typing', 'keywords'].includes(key)), [], `${command.id}: only the fields of openaec_command::Command`);
+    assert.ok(typeof command.description === 'string' && command.description.length > 10 && /[.)]$/.test(command.description), `${command.id} says what it does`);
+    assert.equal(typeof command.needsApp, 'boolean'); assert.equal(typeof command.changes, 'boolean');
+    for (const flag of ['newDocument', 'typing'] as const) assert.ok(command[flag] === undefined || command[flag] === true, `${command.id}.${flag} is true or left out`);
+    const { params } = command;
+    assert.equal(params.type, 'object', `${command.id}: params is an object`);
+    assert.equal(params.additionalProperties, false, `${command.id} refuses other parameters`);
+    assert.equal(typeof params.properties, 'object', `${command.id}: params has properties`);
+    for (const name of params.required ?? []) assert.ok(name in params.properties, `${command.id}: ${name} is required and known`);
+    assert.deepEqual(kindless(params as Schema, command.id), [], 'every parameter has a kind');
+    assert.deepEqual(guesses(params as Schema, command.id), [], 'every object and list says what goes in it');
+    // A newDocument command can drop unsaved changes, unless there are tabs.
+    if (command.newDocument) assert.ok(ids.includes('document.select') || 'discard' in params.properties, `${command.id} takes discard`);
+  }
+  assert.deepEqual(REQUIRED.filter(id => !ids.includes(id)), [], 'the commands every tool has are there');
+  const select = commands.find(command => command.id === 'document.select')!;
+  assert.deepEqual([select.params.required, select.params.properties.index?.type], [['index'], 'integer'], 'with tabs, document.select takes an index');
+});
+
+// In the description too, but what people search for most: a keyword counts more there (rank.rs).
+const repeats: Record<string, string[]> = { 'draw.shapes': ['text'], 'object.update': ['color', 'change color'] };
+test('commands.json: every command has English keywords that are not in its name or description yet', () => {
+  for (const command of commands) {
+    assert.ok(Array.isArray(command.keywords) && command.keywords.length > 0, `${command.id} has keywords`);
+    const known = words(`${command.id} ${command.description}`);
+    for (const keyword of command.keywords) {
+      assert.match(keyword, /^[A-Za-z0-9 :+-]+$/, `${command.id}: ${keyword} is a plain English word`);
+      if (repeats[command.id]?.includes(keyword)) continue;
+      assert.ok(![...words(keyword)].every(word => known.has(word)), `${command.id}: "${keyword}" is in its name or description already`);
+    }
+    assert.equal(new Set(command.keywords).size, command.keywords.length, `${command.id}: no keyword twice`);
+  }
+});
+
+test('commands.json: files have a format, and what writes one takes overwrite', () => {
+  const accept = /imageFileAccept = \['image\/\*', \.\.\.'([^']+)'/.exec(readFileSync(new URL('../src/images.ts', import.meta.url), 'utf8'))![1].split(' ');
+  for (const command of commands) {
+    for (const [name, field] of Object.entries(command.params.properties)) {
+      if (name === 'path') assert.match(String(field.format), /^(open|save):[a-z0-9]+(,[a-z0-9]+)*$/, `${command.id}.path has a format`);
+      else assert.equal(field.format, undefined, `${command.id}.${name}: only a path has a format`);
+    }
+    const format = command.params.properties.path?.format;
+    if (format?.startsWith('save:')) assert.deepEqual(command.params.properties.overwrite?.type, 'boolean', `${command.id} writes a file, so it takes overwrite`);
+  }
+  const format = (id: string) => commands.find(command => command.id === id)!.params.properties.path.format;
+  const opens = format('file.open')!.slice('open:'.length).split(',');
+  assert.deepEqual(accept.filter(extension => !opens.includes(extension)), [], 'file.open takes every image the app opens');
+  assert.deepEqual(opens.slice(0, 2), ['ifcx', 'ifcxb']);
+  assert.equal(format('file.save'), 'save:ifcx'); assert.equal(format('file.saveAs'), 'save:ifcx'); assert.equal(format('app.screenshot'), 'save:png');
+  assert.deepEqual(format('file.export'), 'save:png,jpg,jpeg,webp,svg,ifcx,ifcxb');
+});
+
+test('commands.json: only commands about the screen itself need the open app', () => {
+  for (const command of commands) {
+    const group = command.id.split('.')[0];
+    if (command.needsApp) assert.match(group, /^(view|app|tool|selection)$/, `${command.id} needs the app`);
+    if (/^(view|tool|selection)$/.test(group) || (group === 'app' && command.id !== 'app.folders')) assert.equal(command.needsApp, true, `${command.id} is about the window`);
+  }
+  for (const id of moduleCommands) {
+    const command = commands.find(item => item.id === id);
+    assert.ok(command, `${id} of the module is in commands.json`);
+    assert.equal(command.needsApp, false, `${id} works without a window`);
+  }
+  const others = commands.filter(command => !moduleCommands.has(command.id)).map(command => command.id);
+  assert.deepEqual(others.filter(id => !/^(file|edit|app|view|tool|selection)\./.test(id) && id !== 'document.select'), [], 'the rest is for the session or the window');
+  assert.deepEqual([...moduleCommands].sort(), ['canvas.background', 'canvas.clear', 'canvas.keepObjects', 'document.inspect', 'document.preview', 'draw.fill', 'draw.shapes', 'file.export',
+    'image.crop', 'image.filter', 'image.flip', 'image.resize', 'image.rotate', 'object.delete', 'object.list', 'object.update']);
+  // Menus and windows are no commands (voor-agents.md, Al besloten), and no field gives a command yet.
+  assert.deepEqual(commands.filter(command => /^app\.(fileMenu|dialog)$/.test(command.id) || command.typing).map(command => command.id), []);
+});
+
+test('parameters are checked against commands.json, with errors that say what is possible', () => {
+  for (const command of commands) if (!command.params.required) assert.deepEqual(checkParams(command.id, {}), {});
+  // As openaec_command says it (find, check and fits in lib.rs), word for word.
+  const wrong: [string, unknown, string][] = [
+    ['image.rotate', { direction: 'right', angle: 90 }, 'image.rotate: angle is not a parameter. It takes: direction.'],
+    ['canvas.clear', { all: true }, 'canvas.clear: all is not a parameter. It takes none.'],
+    ['image.rotate', {}, 'image.rotate: direction is required.'],
+    ['image.rotate', { direction: null }, 'image.rotate: direction is required.'],
+    ['image.rotate', { direction: 'up' }, 'image.rotate: direction is one of ["right","left"].'],
+    ['image.resize', { width: 10.5, height: 10 }, 'image.resize: width is a integer.'],
+    ['image.resize', { width: 5000, height: 10 }, 'image.resize: width is at most 4096.'],
+    ['tool.style', { opacity: 0 }, 'tool.style: opacity is at least 0.01.'],
+    ['object.list', [], 'object.list: the parameters are a JSON object.'],
+    ['view.zoom', 'big', 'view.zoom: the parameters are a JSON object.'],
+    ['draw.shapes', { shapes: [{ kind: 'line', from: { x: 1 } }] }, 'draw.shapes: shapes: from: y is required.'],
+    ['draw.shapes', { shapes: [{ kind: 'line', colour: '#000000' }] }, 'draw.shapes: shapes: colour is not a parameter. It takes: kind, from, to, at, text, points, color, size, opacity, filled, font, bold.'],
+    ['draw.shapes', { shapes: [{ kind: 'star' }] }, 'draw.shapes: shapes: kind is one of ["rectangle","ellipse","line","text","brush"].'],
+    // What Rust does not look at yet, said the same way.
+    ['draw.shapes', { shapes: [] }, 'draw.shapes: shapes has at least 1 item.'],
+    ['draw.shapes', { shapes: [{ kind: 'text', at: { x: 1, y: 1 }, text: '' }] }, 'draw.shapes: shapes: text is at least 1 characters long.'],
+    ['draw.fill', { at: { x: 1, y: 1 }, color: 'red' }, 'draw.fill: color is #RRGGBB.'],
+    ['canvas.background', { color: 'blue' }, 'canvas.background: color is #RRGGBB or transparent.'],
+    ['object.update', { index: Number.NaN }, 'object.update: index is a integer.'],
+    ['object.update', { index: 0, size: Number.POSITIVE_INFINITY }, 'object.update: size is a finite number.'],
+  ];
+  for (const [id, params, error] of wrong) assert.throws(() => checkParams(id, params), (thrown: Error) => { assert.equal(thrown.message, error); return true; });
+  assert.throws(() => checkParams('image.rotat', {}), { message: `Unknown command image.rotat. There are: ${commands.filter(c => c.id.startsWith('image.')).map(c => c.id).join(', ')}.` });
+  assert.throws(() => checkParams('no.such', {}), { message: 'Unknown command no.such. Searching for commands without words gives all their names.' });
+  // What is null counts as not given.
+  assert.deepEqual(checkParams('image.flip', { direction: 'vertical', other: undefined }), { direction: 'vertical' });
+  assert.deepEqual(checkParams('object.update', { index: 1, color: null, move: { x: 1, y: 2 } }), { index: 1, move: { x: 1, y: 2 } });
+  assert.deepEqual(checkParams('document.inspect', null), {});
+});
+
+test('draw.shapes, object.update and object.delete do what the assistant tools did', async () => {
+  const doc = await drawing(), { app, state } = siteApp(newDocument(64, 48, 'Proef'));
+  await app.run('paint_tekenen', { vormen: [
+    { soort: 'rechthoek', van: { x: 4, y: 4 }, naar: { x: 30, y: 30 }, kleur: '#dc2626', gevuld: true },
+    { soort: 'ellips', van: { x: 34, y: 4 }, naar: { x: 60, y: 30 }, kleur: '#2563eb', dikte: 3 },
+    { soort: 'lijn', van: { x: 0, y: 40 }, naar: { x: 63, y: 40 }, kleur: '#16a34a', dikte: 2 },
+    { soort: 'tekst', op: { x: 2, y: 42 }, tekst: 'AEC', kleur: '#000000', dikte: 5, vet: true },
+    { soort: 'penseel', punten: [{ x: 50, y: 44 }, { x: 60, y: 46 }] },
+  ] });
+  assert.deepEqual(doc, state.doc);
+  assert.deepEqual(await pixel(doc, 15, 15), [220, 38, 38, 255]);
+  const moved = await changed('object.update', { index: 0, color: '#2563eb', move: { x: 20, y: 5 } }, doc);
+  await app.run('paint_laag_wijzigen', { index: 0, kleur: '#2563eb', verschuif: { x: 20, y: 5 } });
+  assert.deepEqual(moved, state.doc);
+  const restyled = await changed('object.update', { index: 3, text: 'b', font: 'serif', bold: false, size: 9, opacity: 0.5 }, moved);
+  assert.deepEqual(restyled.operations[3], { ...moved.operations[3], text: 'b', fontFamily: 'serif', bold: false, size: 9, opacity: 0.5 });
+  const gone = await changed('object.delete', { indices: [1, 4] }, restyled);
+  await app.run('paint_laag_verwijderen', { indices: [1, 4] });
+  assert.deepEqual(gone.operations.map(op => op.type), ['rectangle', 'line', 'text']);
+  assert.deepEqual(gone.operations.map(op => op.type), state.doc.operations.map(op => op.type));
+  // What a shape leaves out comes from the tool in the app.
+  const own = await changed('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 0, y: 0 }, to: { x: 5, y: 5 } }, { kind: 'text', at: { x: 1, y: 1 }, text: 'x' }] }, newDocument(20, 20));
+  assert.deepEqual(own.operations, [
+    { type: 'rectangle', from: { x: 0, y: 0 }, to: { x: 5, y: 5 }, filled: false, color: '#36363e', size: 8, opacity: 1 },
+    { type: 'text', at: { x: 1, y: 1 }, text: 'x', color: '#36363e', size: 32, opacity: 1, fontFamily: 'sans-serif', bold: false },
+  ]);
+  const plain = await apply('draw.shapes', { shapes: [{ kind: 'line', from: { x: 0, y: 0 }, to: { x: 5, y: 5 } }] }, newDocument(20, 20), { render });
+  assert.equal(plain.doc!.operations[0].type === 'line' && plain.doc!.operations[0].color, '#1C1917');
+});
+
+test('the image commands equal the functions of the ribbon', async () => {
+  const doc = await drawing(), same = (next: PaintDocument) => documentSchema.parse(next);
+  assert.deepEqual(await changed('image.rotate', { direction: 'right' }, doc), same(await transformDocument(doc, 'rotate', render)));
+  assert.deepEqual(await changed('image.rotate', { direction: 'left' }, doc), same(await transformDocument(doc, 'rotateLeft', render)));
+  assert.deepEqual(await changed('image.flip', { direction: 'horizontal' }, doc), same(await transformDocument(doc, 'flip', render)));
+  assert.deepEqual(await changed('image.flip', { direction: 'vertical' }, doc), same(await transformDocument(doc, 'flipVertical', render)));
+  assert.deepEqual(await changed('image.resize', { width: 32, height: 24 }, doc), same(await transformDocument(doc, 'resize', render, { width: 32, height: 24 })));
+  assert.deepEqual(await changed('image.crop', { x: 2, y: 2, width: 30, height: 20 }, doc), same(await transformDocument(doc, 'crop', render, { from: { x: 2, y: 2 }, to: { x: 32, y: 22 } })));
+  const { app, state } = siteApp(doc);
+  await app.run('paint_bijsnijden', { x: 2, y: 2, breedte: 30, hoogte: 20 });
+  assert.deepEqual(await changed('image.crop', { x: 2, y: 2, width: 30, height: 20 }, doc), state.doc);
+  for (const kind of ['grayscale', 'invert', 'sepia'] as const) assert.deepEqual(await changed('image.filter', { kind }, doc), same(await filterDocument(doc, kind, render)));
+  assert.deepEqual(await changed('image.filter', { kind: 'adjust', brightness: 20, saturation: 50 }, doc),
+    same(await filterDocument(doc, 'adjust', render, { brightness: 20, contrast: 0, saturation: 50 })));
+  const turned = await changed('image.rotate', { direction: 'right' }, doc);
+  assert.deepEqual([turned.width, turned.height], [48, 64]);
+});
+
+test('fill, background, clear and keeping objects', async () => {
+  const doc = withIds(await drawing()); // a fill names the object it is in
+  const filled = await changed('draw.fill', { at: { x: 47, y: 17 }, color: '#16a34a' }, doc);
+  assert.deepEqual(filled, documentSchema.parse(await fixFills({ ...doc, operations: [...doc.operations, { type: 'fill', at: { x: 47, y: 17 }, color: '#16a34a' }] }, render)));
+  assert.deepEqual(await pixel(filled, 47, 17), [22, 163, 74, 255]);
+  assert.equal(filled.operations.filter(op => op.type === 'fill').length, 1);
+  await assert.rejects(apply('draw.fill', { at: { x: 500, y: 5 } }, doc, ctx), /draw\.fill: nothing to color at \(500, 5\)/);
+  await assert.rejects(apply('draw.fill', { at: { x: 15, y: 15 }, color: '#dc2626' }, doc, ctx), /has this color already/);
+  assert.deepEqual(await changed('canvas.background', { color: 'transparent' }, doc), { ...doc, background: 'transparent' });
+  assert.deepEqual(await changed('canvas.background', { color: '#fcd34d' }, doc), { ...doc, background: '#fcd34d' });
+  assert.deepEqual(await changed('canvas.clear', {}, doc), { ...doc, operations: [] });
+  const flat = await changed('canvas.keepObjects', { keep: false }, doc);
+  assert.deepEqual(flat, documentSchema.parse(await flatten({ ...doc, retainVectors: false }, render)));
+  assert.deepEqual([flat.retainVectors, flat.operations.map(op => op.type)], [false, ['image']]);
+  assert.deepEqual(await pixel(flat, 15, 15), [220, 38, 38, 255]);
+  assert.deepEqual((await changed('canvas.keepObjects', { keep: false }, newDocument(8, 8))).operations, []);
+  assert.deepEqual(await changed('canvas.keepObjects', { keep: true }, flat), { ...flat, retainVectors: true });
+  // Without objects to keep, a drawing stays one image.
+  const line = await changed('draw.shapes', { shapes: [{ kind: 'line', from: { x: 0, y: 16 }, to: { x: 31, y: 16 }, color: '#2563eb', size: 4 }] }, { ...newDocument(32, 32), retainVectors: false });
+  assert.deepEqual(line.operations.map(op => op.type), ['image']);
+  assert.deepEqual(await pixel(line, 16, 16), [37, 99, 235, 255]);
+  const fill = await changed('draw.fill', { at: { x: 2, y: 2 }, color: '#dc2626' }, line);
+  assert.deepEqual([fill.operations.map(op => op.type), await pixel(fill, 2, 2)], [['image'], [220, 38, 38, 255]]);
+});
+
+test('reading: document.inspect, object.list and document.preview', async () => {
+  const doc = await drawing();
+  assert.deepEqual((await run('document.inspect', {}, doc)), { value: { name: 'Proef', width: 64, height: 48, background: '#ffffff', keepObjects: true, objects: 5, tool } });
+  const listed = (await run('object.list', { from: 1, count: 3 }, doc)).value as { total: number; from: number; objects: Record<string, unknown>[] };
+  assert.equal(listed.total, 5); assert.equal(listed.from, 1);
+  assert.deepEqual(listed.objects.map(item => [item.index, item.kind]), [[1, 'ellipse'], [2, 'line'], [3, 'text']]);
+  assert.deepEqual(listed.objects[0], { index: 1, kind: 'ellipse', color: '#2563eb', size: 3, opacity: 1, filled: false, bounds: { x: 34, y: 4, width: 26, height: 26 } });
+  assert.deepEqual([listed.objects[2].text, listed.objects[2].font, listed.objects[2].bold], ['AEC', 'sans-serif', true]);
+  const svg = (await run('document.preview', {}, doc)).value as { svg: string; width: number; height: number };
+  assert.match(svg.svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="64" height="48"/);
+  assert.match(svg.svg, /<rect x="4" y="4" width="26" height="26"[^>]*fill="#dc2626"/);
+  assert.match(svg.svg, /<tspan[^>]*>AEC<\/tspan>/);
+  assert.deepEqual([svg.width, svg.height], [64, 48]);
+  // A seed fill becomes pixels first: SVG cannot flood.
+  const seeded = { ...doc, operations: [...doc.operations, { type: 'fill' as const, at: { x: 47, y: 17 }, color: '#16a34a' }] };
+  assert.match(((await run('document.preview', { format: 'svg' }, seeded)).value as { svg: string }).svg, /<image [^>]*href="data:image\/png;base64,/);
+  const shot = (await run('document.preview', { format: 'png', size: 128 }, newDocument(1200, 800))).value as { image: string; width: number; height: number; original: object };
+  assert.match(shot.image, /^data:image\/png;base64,/);
+  assert.deepEqual([shot.width, shot.height, shot.original], [128, 85, { width: 1200, height: 800 }]);
+  await assert.rejects(apply('document.preview', { format: 'png' }, doc, { render }), /format svg/);
+});
+
+test('file.export hands the drawing to the writer of the host, in the format of the path', async () => {
+  const doc = await drawing(), asked: { path: string; format: ExportFormat; overwrite: boolean; doc: PaintDocument }[] = [];
+  const writing: Context = { render, write: async request => { asked.push(request); return `C:/uit/${request.path.split('/').pop()}`; } };
+  assert.deepEqual(await run('file.export', { path: '/tmp/a.JPG' }, doc, writing), { value: { path: 'C:/uit/a.JPG', format: 'jpeg' } });
+  assert.deepEqual(await run('file.export', { path: '/tmp/b', format: 'ifcxb', overwrite: true }, doc, writing), { value: { path: 'C:/uit/b', format: 'ifcxb' } });
+  assert.deepEqual(asked.map(({ path, format, overwrite, doc: given }) => [path, format, overwrite, given === doc]), [['/tmp/a.JPG', 'jpeg', false, true], ['/tmp/b', 'ifcxb', true, true]]);
+  await assert.rejects(apply('file.export', { path: '/tmp/c.png', format: 'svg' }, doc, writing), /path ends in \.png, but format is svg/);
+  await assert.rejects(apply('file.export', { path: '/tmp/c.gif' }, doc, writing), /give format, or end path in/);
+  await assert.rejects(apply('file.export', { path: '/tmp/c.png' }, doc, { render }), /cannot be written here/);
+  assert.equal(asked.length, 2);
+});
+
+test('a command that fails says why in English and leaves the drawing as it was', async () => {
+  const doc = await drawing(), before = structuredClone(doc);
+  const fails: [string, Record<string, unknown>, RegExp][] = [
+    ['draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 1, y: 1 } }] }, /shapes\[0\]\.to is missing; a rectangle needs it/],
+    ['draw.shapes', { shapes: [{ kind: 'line', from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, text: 'a' }] }, /shapes\[0\]\.text is not for a line\. A line takes from, to, color, size, opacity/],
+    ['draw.shapes', { shapes: [{ kind: 'text', at: { x: 1, y: 1 } }] }, /shapes\[0\]\.text is missing/],
+    ['object.update', { index: 9, color: '#000000' }, /there is no object 9; the drawing has 5/],
+    ['object.update', { index: 0 }, /give at least one of/],
+    ['object.update', { index: 0, text: 'x' }, /text does not go with object 0, which is a rectangle/],
+    ['object.update', { index: 2, filled: true }, /filled does not go with object 2, which is a line/],
+    ['object.update', { index: 0, color: '#000000', font: 'serif' }, /font does not go with object 0/],
+    ['object.delete', { indices: [0, 7] }, /there is no object 7/],
+    ['image.crop', { x: 100, y: 100, width: 10, height: 10 }, /does not lie on the drawing, which is 64 × 48 px/],
+    ['image.resize', { width: 4096, height: 4096 }, /at most 8 megapixels/],
+    ['image.filter', { kind: 'sepia', brightness: 10 }, /go with kind adjust, not with sepia/],
+    ['image.rotate', { direction: 'right', by: 90 }, /^image\.rotate: by is not a parameter\. It takes: direction\.$/],
+    ['file.save', {}, /file\.save is not a command of the module: the session or the window carries it out/],
+    ['view.zoomIn', {}, /not a command of the module/],
+    ['nothing.here', {}, /^Unknown command nothing\.here\. Searching for commands without words gives all their names\.$/],
+  ];
+  for (const [id, params, error] of fails) {
+    await assert.rejects(apply(id, params, doc, ctx), (thrown: Error) => { assert.match(thrown.message, error); assert.match(thrown.message, /^[A-Za-z0-9 .,;:()"'×\-[\]#]+$/); return true; }, id);
+    assert.deepEqual(doc, before, `${id} left the drawing as it was`);
+  }
+  const full = { ...newDocument(16, 16), operations: Array.from({ length: 2000 }, () => ({ type: 'brush' as const, points: [{ x: 1, y: 1 }], color: '#000000', size: 1, opacity: 1 })) };
+  await assert.rejects(apply('draw.shapes', { shapes: [{ kind: 'brush', points: [{ x: 2, y: 2 }] }] }, full, ctx), /at most 2000 objects/);
+  assert.equal(full.operations.length, 2000);
+});
+
+/** An .ifcxb as the session gives a file that is not text: `data:;base64,…`. */
+const ifcxb = async (text: string) => `data:;base64,${Buffer.from(await (await encodeRasterIfcx(text, true)).arrayBuffer()).toString('base64')}`;
+type Bundled = { create(): unknown; open(text: string, kind: string): Promise<void>; write(kind: string): Promise<string>; run(id: string, params: unknown): Promise<unknown>; separate?: unknown };
+/** The module as src/openaec-kit/bundle.mjs of the Blueprint makes it for openaec_session::js: one script with a global `openaec`. */
+async function bundle() {
+  const vite = createRequire(import.meta.url).resolve('vite');
+  const esbuild = createRequire(vite)('esbuild') as { build(options: object): Promise<{ outputFiles: { text: string }[] }> };
+  const { outputFiles } = await esbuild.build({
+    entryPoints: [fileURLToPath(new URL('../src/module/module.ts', import.meta.url))], bundle: true, write: false,
+    format: 'iife', globalName: 'openaec', platform: 'browser', target: 'es2023', charset: 'utf8', loader: { '.ifcx': 'json' },
+    define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'process.env.NODE_ENV': '"production"' },
+  });
+  return outputFiles[0].text;
+}
+
+test('without a window: the bundle runs in a bare engine and keeps one drawing (openaec_session::js::Script)', async () => {
+  const code = await bundle(), written: string[] = [];
+  assert.doesNotMatch(code, /@napi-rs|react-dom|@tauri-apps/);
+  // No window, no document, no canvas: only what the prelude of openaec-session gives as well.
+  const engine = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, atob, btoa, openaecHost: { writeText: (path: string, kind: string, text: string) => { written.push(`${kind} ${text.slice(0, 4)}`); return `/out/${path}`; } } });
+  vm.runInContext(code, engine);
+  const openaec = vm.runInContext('openaec', engine) as Bundled, plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+  assert.equal(vm.runInContext('typeof window + typeof document + typeof OffscreenCanvas', engine), 'undefinedundefinedundefined');
+  assert.equal(openaec.separate, undefined);
+  await openaec.create();
+  assert.equal(await openaec.run('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 20 }, color: '#dc2626', filled: true }, { kind: 'text', at: { x: 2, y: 30 }, text: 'AEC' }] }), null);
+  assert.equal(await openaec.run('image.rotate', { direction: 'right' }), null);
+  assert.deepEqual(plain(await openaec.run('document.inspect', {})), { name: 'Untitled', width: 800, height: 1200, background: '#ffffff', keepObjects: true, objects: 2,
+    tool: { color: '#1C1917', size: 8, opacity: 1, filled: false, font: 'sans-serif', bold: false } });
+  // What needs pixels says so, and changes nothing: a crop through the rectangle, a fill.
+  await assert.rejects(openaec.run('image.crop', { x: 790, y: 0, width: 10, height: 10 }), (error: Error) => error.message === 'image.crop needs the app: there is no renderer here.');
+  await assert.rejects(openaec.run('draw.fill', { at: { x: 5, y: 5 } }), (error: Error) => error.message === 'draw.fill needs the app: there is no renderer here.');
+  await assert.rejects(openaec.run('document.preview', { format: 'png' }), (error: Error) => /needs the app for a PNG/.test(error.message));
+  await assert.rejects(openaec.run('image.rotate', { direction: 'left', angle: 90 }), (error: Error) => error.message === 'image.rotate: angle is not a parameter. It takes: direction.');
+  await assert.rejects(openaec.run('file.save', {}), (error: Error) => /the session or the window carries it out/.test(error.message));
+  assert.match((plain(await openaec.run('document.preview', {})) as { svg: string }).svg, /^<svg [^>]*width="800" height="1200"/);
+  assert.deepEqual(plain(await openaec.run('file.export', { path: 'a.svg' })), { path: '/out/a.svg', format: 'svg' });
+  await assert.rejects(openaec.run('file.export', { path: 'a.png' }), (error: Error) => error.message === 'file.export as png needs the app: there is no renderer here. Export as svg or ifcx.');
+  // The file: the same drawing gives the same text, and the app reads it back.
+  const text = await openaec.write('ifcx');
+  assert.equal(await openaec.write('ifcx'), text);
+  const file = readIfcxText(text);
+  assert.equal(file.uri, undefined); // no picture of the whole without a renderer
+  assert.deepEqual([file.drawing!.width, file.drawing!.height, file.drawing!.operations.map(op => op.type)], [800, 1200, ['rectangle', 'text']]);
+  assert.deepEqual(file.drawing!.operations[0].type === 'rectangle' && [file.drawing!.operations[0].transform], [[0, 1, -1, 0, 800, 0]]);
+  await openaec.create();
+  await openaec.open(text, 'ifcx');
+  assert.equal(await openaec.write('ifcx'), text);
+  await assert.rejects(openaec.open('{', 'ifcx'));
+  assert.equal(await openaec.write('ifcx'), text, 'a file that is not understood leaves the drawing as it was');
+  await assert.rejects(openaec.open(text, 'png'), (error: Error) => error.message === 'Opening .png needs the app; without one this module opens .ifcx.');
+  // .ifcxb is packed with gzip, and this engine has nothing to unpack it.
+  const packed = await ifcxb(text);
+  await assert.rejects(openaec.open(packed, 'ifcxb'), (error: Error) => error.message === 'Opening .ifcxb needs the app: it cannot unpack it here.');
+  assert.equal(await openaec.write('ifcx'), text, 'and the drawing stays as it was');
+  await assert.rejects(openaec.write('ifcxb'), (error: Error) => /this module writes \.ifcx/.test(error.message));
+  assert.deepEqual(written, ['svg <svg']);
+});
+
+test('without a window: an .ifcxb opens as the same drawing as its .ifcx', async () => {
+  create();
+  await runInFront('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 20 }, color: '#dc2626', filled: true }, { kind: 'text', at: { x: 2, y: 30 }, text: 'AEC' }] });
+  const text = await write('ifcx'), drawing = currentDocument();
+  create();
+  await open(await ifcxb(text), 'ifcxb');
+  assert.deepEqual(currentDocument(), drawing);
+  assert.equal(await write('ifcx'), text);
+});
+
+test('without a window: a file the app saved keeps its ids and order; only the picture of the whole is left out', async () => {
+  const saved = (await projectText(withIds(await drawing()), null, render, async () => { throw new Error('nothing to merge'); })).text;
+  create();
+  await open(saved, 'ifcx');
+  const before = JSON.parse(saved) as { data: { path: string }[] }, after = JSON.parse(await write('ifcx')) as typeof before;
+  assert.ok(before.data.some(node => node.path === places.image));
+  assert.deepEqual(after, { ...before, data: before.data.filter(node => node.path !== places.image) });
+  assert.deepEqual(readIfcxText(JSON.stringify(after)).drawing!.operations.map(op => [op.id, op.type]), readIfcxText(saved).drawing!.operations.map(op => [op.id, op.type]));
+});
+
+test('provide: with a renderer the file has its picture, and what needs pixels works', async () => {
+  provide({ render });
+  try {
+    create();
+    await runInFront('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 100, y: 100 }, to: { x: 300, y: 200 }, color: '#2563eb', filled: true }] });
+    assert.equal(await runInFront('image.crop', { x: 200, y: 150, width: 200, height: 100 }), null); // through the rectangle
+    assert.deepEqual([currentDocument().width, currentDocument().height], [200, 100]);
+    assert.deepEqual(await pixel(currentDocument(), 50, 25), [37, 99, 235, 255]);
+    const file = readIfcxText(await write('ifcx'));
+    assert.match(file.uri ?? '', /^data:image\/png;base64,/);
+    assert.deepEqual([file.width, file.height], [200, 100]);
+  } finally { provide({ render: undefined }); }
+  await assert.rejects(runInFront('image.crop', { x: 0, y: 0, width: 150, height: 80 }), { message: 'image.crop needs the app: there is no renderer here.' });
+});
