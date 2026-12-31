@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createCanvas } from '@napi-rs/canvas';
 import { newDocument, type Operation } from '../shared/document.js';
 import { baselineOf, registerFont, renderCanvas } from '../services/renderer.js';
 
@@ -27,6 +28,22 @@ describe('an eraser that is partly see-through', () => {
     near([(await pixel([stroke(opacity)], 'transparent', { ...block, opacity: .5 }))[3]], [left / 2], 1, 'a see-through shape');
     near(await pixel([stroke(opacity)], '#ffffff'), [...[220, 38, 38].map(c => 255 + (c - 255) * (1 - opacity)), 255], 2, 'on white');
   });
+});
+
+test('a drawing with more pixels than a canvas may hold looks the same', async () => {
+  const width = 2048, height = 2048, empty = createCanvas(width, height).toDataURL('image/png');
+  const turned: [number, number, number, number, number, number] = [.6, .8, -.8, .6, 300, -90];
+  const seen: Operation[] = [
+    { type: 'rectangle', from: { x: 50, y: 50 }, to: { x: 1500, y: 1200 }, filled: true, color: '#d97706', size: 9, opacity: .7 },
+    { type: 'fill', at: { x: 2000, y: 2000 }, color: '#1d4ed8' },
+    { type: 'eraser', points: [{ x: 0, y: 0 }, { x: 900, y: 700 }, { x: 1900, y: 100 }], color: '#000000', size: 90, opacity: .4, transform: turned },
+    { type: 'text', at: { x: 400, y: 300 }, text: 'Paint', color: '#16a34a', size: 180, opacity: .5, transform: turned },
+    { type: 'ellipse', from: { x: 200, y: 900 }, to: { x: 1900, y: 1900 }, filled: true, color: '#dc2626', size: 9, opacity: .3 },
+  ];
+  // Images without a visible pixel, 4 megapixel each: the canvas is replaced a few times between the objects.
+  const hidden: Operation[] = Array.from({ length: 6 }, () => ({ type: 'image', data: empty, sourceSize: { width, height } }));
+  const pixels = async (operations: Operation[]) => Buffer.from((await renderCanvas({ ...newDocument(width, height), background: 'transparent', operations })).getContext('2d').getImageData(0, 0, width, height).data);
+  assert.ok((await pixels(seen.flatMap(op => [op, ...hidden]))).equals(await pixels(seen)));
 });
 
 describe('the place of text', () => {

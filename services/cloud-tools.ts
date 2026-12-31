@@ -27,6 +27,8 @@ export const cloudToolNames: readonly string[] = [...appTools, 'paint_omzetten']
 /** Like the editor: what a new drawing gets when a shape has no color or size of its own. */
 const settings = { tool: 'brush', color: '#1C1917', size: 8, opacity: 1, filled: false } as const;
 const MAX_PIXELS = 8_388_608, MAX_SIDE = 4096, MAX_SOURCE_PIXELS = 32_000_000;
+/** The images in one answer, as base64. The service holds an answer a few times over while it sends it. */
+const MAX_ANSWER = 48_000_000;
 
 const imageInputSchema = z.object({
   format: z.literal('png').describe('alleen png'),
@@ -175,6 +177,29 @@ async function imageDocument(input: unknown): Promise<PaintDocument> {
     operations: [{ type: 'image', data: `data:image/png;base64,${canvas.toBuffer('image/png').toString('base64')}`, sourceSize: { width, height } }] });
 }
 
+/**
+ * Whether a call may need too much memory to run next to another one in 1 GB. Measured, on top of an empty service, in
+ * canvases of the drawing's size (32 MB at 8 megapixel): 4 to draw it, 12 with a fill that still has to flow, 18 when a
+ * tool fixes such fills or cuts images; and up to 160 MB for the images themselves. The input is not checked yet.
+ */
+export function runsAlone(name: string, input: unknown): boolean {
+  if (name === 'paint_lagen' || !isObject(input) || !isObject(input.tekening) || !Array.isArray(input.tekening.operations)) return false;
+  const { width, height, operations } = input.tekening, layers = operations.filter(isObject);
+  const flows = layers.some(op => op.type === 'fill' && !op.region), images = layers.some(op => op.type === 'image' || op.region);
+  const fixes = name === 'paint_schalen' || name === 'paint_bijsnijden' || input.formaat === 'svg';
+  const canvases = flows ? fixes ? 18 : 12 : images && name === 'paint_bijsnijden' ? 18 : 4;
+  const pixels = Math.min(MAX_PIXELS, Math.max(Number(width) * Number(height), Number(input.breedte) * Number(input.hoogte) || 0));
+  return canvases * pixels * 4 + (images ? 160 * 1_048_576 : 0) > 350 * 1_048_576;
+}
+
+/** Refuses an answer that does not fit in the memory of the service, such as many small images enlarged by a crop. */
+function fits(result: CloudToolResult): CloudToolResult {
+  const { tekening, afbeelding, bestand } = result;
+  const size = tekening ? tekening.operations.reduce((sum, op) => sum + (embeddedImage(op, tekening)?.data.length ?? 0), 0) : (afbeelding ?? bestand)?.data.length ?? 0;
+  if (size > MAX_ANSWER) throw new ApiError(422, 'TE_GROOT', 'Het resultaat is te groot om terug te sturen.', 'Stuur een kleinere tekening, of een met minder afbeeldingen.');
+  return result;
+}
+
 /** The images in a drawing (image layers and fixed fills) must be complete PNGs, for the same reason as above. */
 async function checkLayers(doc: PaintDocument) {
   for (const [i, op] of doc.operations.entries()) {
@@ -226,13 +251,13 @@ export async function runCloudTool(name: string, input: unknown): Promise<CloudT
       const { formaat } = parsed.data;
       // As the export of the app: SVG after the fills are fixed (App.tsx, encode).
       const bytes = formaat === 'svg' ? Buffer.from(documentSvg(await fixFills(start, render)), 'utf8') : await renderPng(start);
-      return { resultaat: { formaat, breedte: start.width, hoogte: start.height }, bestand: fileOf(formaat, bytes, start.name) };
+      return fits({ resultaat: { formaat, breedte: start.width, hoogte: start.height }, bestand: fileOf(formaat, bytes, start.name) });
     }
     const { host, current } = cloudHost(start);
     const resultaat = await createSiteAppTools(host).run(name, args);
     if (siteAppReadOnlyTools.includes(name as SiteAppToolName)) return { resultaat };
     const doc = current(), summary = drawingSummary(resultaat);
-    return tekening !== undefined ? { resultaat: summary, tekening: doc } : { resultaat: summary, afbeelding: fileOf('png', await renderPng(doc), doc.name) };
+    return fits(tekening !== undefined ? { resultaat: summary, tekening: doc } : { resultaat: summary, afbeelding: fileOf('png', await renderPng(doc), doc.name) });
   } catch (error) {
     throw toolError(error);
   }

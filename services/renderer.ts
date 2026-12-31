@@ -46,10 +46,13 @@ function draw(ctx: SKRSContext2D, op: Operation) {
   try { drawOperation(target, op); } finally { ctx.fillText = fillText; }
 }
 
+// A canvas holds every image and every fill drawn on it until it goes itself. From this many pixels (4 bytes each) on, a copy takes its place.
+const heldPixels = 32 * 1_048_576;
+
 /** The document drawn on a canvas, like the editor draws it: the operations on their own layer, over the background. */
 export async function renderCanvas(document: PaintDocument): Promise<Canvas> {
   const doc = documentSchema.parse(document);
-  const ink = createCanvas(doc.width, doc.height), ctx = ink.getContext('2d');
+  let ink = createCanvas(doc.width, doc.height), ctx = ink.getContext('2d'), held = 0;
   for (const op of doc.operations) {
     const embedded = embeddedImage(op, doc);
     if (embedded) {
@@ -60,8 +63,12 @@ export async function renderCanvas(document: PaintDocument): Promise<Canvas> {
       const { width: w, height: h } = png;
       if (w < 1 || h < 1 || w > 4096 || h > 4096 || w * h > 8_388_608) throw new Error('Embedded image exceeds canvas limits');
       const img = await loadImage(bytes); ctx.save(); if(op.transform) ctx.transform(...op.transform);
-      ctx.drawImage(img, embedded.x, embedded.y, embedded.width, embedded.height); ctx.restore();
-    } else draw(ctx, op);
+      ctx.drawImage(img, embedded.x, embedded.y, embedded.width, embedded.height); ctx.restore(); held += w * h;
+    } else { draw(ctx, op); if (op.type === 'fill') held += doc.width * doc.height; }
+    if (held < heldPixels) continue;
+    const copy = createCanvas(doc.width, doc.height); copy.getContext('2d').drawImage(ink, 0, 0);
+    ink.width = ink.height = 0; ink = copy; ctx = ink.getContext('2d'); held = 0; // without a size it lets go at once
+    await new Promise(resolve => setImmediate(resolve)); // the pixels a fill read go between two turns
   }
   const out = createCanvas(doc.width, doc.height), output = out.getContext('2d');
   if (doc.background !== 'transparent') { output.fillStyle = doc.background; output.fillRect(0, 0, doc.width, doc.height); }

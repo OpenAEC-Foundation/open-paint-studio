@@ -15,7 +15,7 @@ import { fixFills, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, siteAppReadOnlyTools, siteAppToolSchemas, type PaintHost, type SiteAppToolName } from '../src/siteAppTools.js';
 import { renderCanvas, renderPng } from '../services/renderer.js';
 import { configuredKeyDigests, createCloudApi, type CloudApiOptions } from '../services/cloud.js';
-import { standardFormats } from '../services/cloud-tools.js';
+import { ApiError, runCloudTool, runsAlone, standardFormats } from '../services/cloud-tools.js';
 
 /** Every error code the tests expect, in one place: a rename in the service is a change here only. */
 const codes = {
@@ -635,6 +635,57 @@ describe('limits', () => {
     try {
       await expectError(await slowCall(base), 504, codes.timeout);
     } finally { await stop(server); }
+  });
+});
+
+describe('memory', () => {
+  const flow = { type: 'fill', at: { x: 5, y: 5 }, color: '#ff0000' }, image = { type: 'image', data: '' };
+  const large = (...operations: object[]) => ({ ...newDocument(4096, 2048), operations });
+
+  test('only a call that needs much memory runs alone; input that is not a drawing does not', () => {
+    for (const [expected, name, input] of [
+      [true, 'paint_omzetten', { formaat: 'png', tekening: large(flow) }],
+      [true, 'paint_omzetten', { formaat: 'svg', tekening: large(flow) }],
+      [true, 'paint_bijsnijden', { x: 0, y: 0, breedte: 9, hoogte: 9, tekening: large(image) }],
+      [false, 'paint_omzetten', { formaat: 'png', tekening: large(image, image) }],
+      [false, 'paint_omzetten', { formaat: 'svg', tekening: { ...large(flow), width: 1200, height: 800 } }],
+      [false, 'paint_lagen', { tekening: large(flow) }],
+      [false, 'paint_schalen', { breedte: 4096, hoogte: 2048, afbeelding: { format: 'png', data: '' } }],
+      ...[null, 7, {}, { tekening: null }, { tekening: { operations: 'x' } }, { tekening: { operations: [null, 1] } }].map(input => [false, 'paint_omzetten', input] as const),
+    ] as const) assert.equal(runsAlone(name, input), expected, `${name} ${JSON.stringify(input)?.slice(0, 80)}`);
+  });
+
+  const convert = (base: string, tekening: object) => fetch(`${base}/v1/tools/paint_omzetten`, { method: 'POST', headers: { ...auth(), ...json }, body: JSON.stringify({ formaat: 'png', tekening }) });
+
+  test('a call next to a heavy one waits for it, and both get their answer', async () => {
+    const { server, base } = await start({});
+    try {
+      const order: string[] = [], call = async (name: string, tekening: object) => { const { status } = await convert(base, tekening); order.push(name); return status; };
+      const heavy = call('heavy', large(...Array.from({ length: 6 }, (_, i) => ({ ...flow, color: i % 2 ? '#ff0000' : '#00ff00' }))));
+      await new Promise(done => setTimeout(done, 100));
+      assert.deepEqual(await Promise.all([heavy, call('light', drawing())]), [200, 200]);
+      assert.deepEqual(order, ['heavy', 'light']);
+    } finally { await stop(server); }
+  });
+
+  test('a call whose time is up while it waits gets a 504 and holds nobody up', async () => {
+    const { server, base } = await start({ timeoutMs: 1000 });
+    try {
+      const long = large(...Array.from({ length: 80 }, (_, i) => ({ ...flow, color: i % 2 ? '#ff0000' : '#00ff00' })));
+      const answers = await Promise.all([convert(base, long), convert(base, long)]);
+      for (const answer of answers) await expectError(answer, 504, codes.timeout);
+      assert.equal((await convert(base, drawing())).status, 200);
+    } finally { await stop(server); }
+  });
+
+  test('an answer with more than 48 MB of images is refused', async () => {
+    const canvas = createCanvas(2000, 1400), ctx = canvas.getContext('2d'), noise = ctx.createImageData(2000, 1400);
+    for (let i = 0, n = 1; i < noise.data.length; i++) { n = n * 48271 % 2147483647; noise.data[i] = i % 4 === 3 ? 255 : n & 255; }
+    ctx.putImageData(noise, 0, 0);
+    const layer = { type: 'image', data: canvas.toDataURL('image/png'), sourceSize: { width: 2000, height: 1400 } }, count = Math.floor(48_000_000 / layer.data.length);
+    const call = (layers: number) => runCloudTool('paint_tekenen', { vormen: [{ soort: 'lijn', van: { x: 1, y: 1 }, naar: { x: 9, y: 9 } }], tekening: { ...newDocument(2000, 1400), operations: Array(layers).fill(layer) } });
+    assert.equal((await call(count)).tekening?.operations.length, count + 1);
+    await assert.rejects(call(count + 1), (error: unknown) => error instanceof ApiError && error.status === 422 && error.code === codes.tooBig);
   });
 });
 

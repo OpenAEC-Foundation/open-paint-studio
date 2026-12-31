@@ -77,6 +77,8 @@ Never share the key itself, and never put it in a URL. Use TLS in front of the s
 | Image (`afbeelding`) | 32 megapixel; scaled down to at most 4096 px a side and 8 megapixel |
 | Request body | 2 MiB (2,097,152 bytes; base64 makes a file a third larger: a PNG of at most about 1.5 MB) |
 | Requests at the same time | 2; a third gets a 503 at once, with `Retry-After` |
+| Heavy work | an 8 megapixel drawing with fills that still have to flow, or a crop of a large drawing with images, waits for the other request and runs alone; the wait counts in its time |
+| Images in the answer | 48 MB as base64; more is a 422 `TE_GROOT` |
 | Time per request | 30 seconds, then a 504 |
 | Container | about 1 GB memory and 1–2 CPU; read-only root filesystem with `/tmp` in memory (tmpfs) |
 
@@ -100,7 +102,7 @@ Every error is JSON:
 | 415 | `GEEN_JSON` | the body is not `application/json` |
 | 422 | `ONGELDIGE_INVOER`, `TEKENING_OF_AFBEELDING`, `ONGELDIGE_TEKENING`, `ONGELDIGE_AFBEELDING`, `ONGELDIGE_ARGUMENTEN`, `PAD_NIET_TOEGESTAAN` | invalid or incomplete input, both or neither of `tekening` and `afbeelding`, or a path-like argument; `melding` names the field |
 | 422 | `GEEN_PNG` | `afbeelding.data`, or an image in a layer of the `tekening`, is not a complete PNG |
-| 422 | `TE_GROOT`, `BUITEN_AFBEELDING`, `TE_VEEL_LAGEN`, … | the tool refuses the input: the code of the app, in capitals |
+| 422 | `TE_GROOT`, `BUITEN_AFBEELDING`, `TE_VEEL_LAGEN`, … | the tool refuses the input: the code of the app, in capitals. `TE_GROOT` also when the answer would be too large |
 | 422 | `TE_COMPLEX` | the tool needs more memory than allowed |
 | 422 | `TE_DIEP` | the input is nested too deeply |
 | 422 | `VERWERKING_MISLUKT` | the input passed the checks, but the tool cannot process it |
