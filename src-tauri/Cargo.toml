@@ -22,6 +22,9 @@ tauri-plugin-store = "2"
 openaec-file = { path = "../openaec/crates/openaec-file" }
 # The house style of the company, shared by every OpenAEC tool (openaec/taken-over.json says where it comes from).
 openaec-huisstijl = { path = "../openaec/crates/openaec-huisstijl" }
+# Signing in with the OpenAEC account, to fetch the house style; `open` shows the sign-in page in the system browser.
+openaec-account = { path = "../openaec/crates/openaec-account" }
+open = { version = "5", features = ["shellexecute-on-windows"] }
 base64 = "0.22"
 
 [dev-dependencies]

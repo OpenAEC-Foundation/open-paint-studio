@@ -31,6 +31,9 @@ jobs:
       # newest matching versions; the app itself builds with src-tauri/Cargo.lock.
       - name: Test the house style crate (the Rust that comes with the runner)
         run: cargo test --manifest-path openaec/crates/openaec-huisstijl/Cargo.toml
+      # Its credential store (keyring) builds against D-Bus on Linux; the desktop job gets it with GTK.
+      - name: Test the account crate (an imitated cloud, no real sign-in)
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev && cargo test --manifest-path openaec/crates/openaec-account/Cargo.toml
       - name: Use the runner-provided Chrome browser
         run: google-chrome --version
       - run: PAINT_TEST_PRODUCTION=1 PAINT_TEST_BROWSER_CHANNEL=chrome pnpm test:ui
