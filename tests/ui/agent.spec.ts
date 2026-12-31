@@ -151,7 +151,9 @@ test.describe('desktop app', () => {
     await aiButton(page).click(); await expect(dialog(page)).toBeVisible();
     await expect(dialog(page)).toContainText('Koppel jezelf aan Open Paint Studio. Voer dit uit: paint-cli connect');
     await expect(dialog(page).getByText('Documenten').first()).toBeVisible();
-    await dialog(page).getByLabel('AI-assistenten mogen Paint gebruiken').uncheck();
+    // The box follows what is saved, a moment after the click: uncheck() would look too early.
+    const allow = dialog(page).getByLabel('AI-assistenten mogen Paint gebruiken');
+    await allow.click(); await expect(allow).not.toBeChecked();
     await expect.poll(async () => (await argsOf(page, 'agent_settings')).at(-1)).toEqual({ settings: { allow: false, whenAppClosed: 'launch', readFolder: '', writeFolder: '' } });
     await dialog(page).getByLabel('Als Paint dicht is').selectOption('headless');
     await expect.poll(async () => (await argsOf(page, 'agent_settings')).at(-1)).toEqual({ settings: { allow: false, whenAppClosed: 'headless', readFolder: '', writeFolder: '' } });

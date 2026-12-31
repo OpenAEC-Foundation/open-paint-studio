@@ -124,6 +124,32 @@ while the person is drawing, and refuses while it asks the person something. Whe
 the document that was in front, as *When Paint is closed* says; what it did without a window comes back in the app when
 it opens again.
 
+## Moving from `pnpm mcp` and `pnpm api`
+
+Until #22 Paint had a local API and MCP server in Node (`pnpm api`, `pnpm mcp`, port 47831). They are gone, and so are
+the token in `.paint-data/token` and the tab **Automation** with *Connect API*.
+
+- **An MCP client** that started `node …/dist-services/services/mcp.js` or `pnpm mcp`: change its setting to
+  `paint-cli mcp` (see [mcp](#mcp-for-an-ai-assistant)), or let the assistant run `paint-cli connect`. It then works in
+  the drawing that is open in the app, with Paint's own commands instead of the `paint_*` tools; no API has to run.
+- **A script** that called `http://127.0.0.1:47831`: use `paint-cli run` for a file, `paint-cli send` for the open
+  drawing, or `paint-cli serve` for HTTP (other routes: `POST /v1/tools/<command>`).
+- **`.paint-data/documents`** in your clone has the drawings that were sent to the old API: one `<id>.json` per drawing,
+  `{"id", "revision", "updatedAt", "document"}`, where `document` is a Paint drawing (`"format": "openaec-paint"`).
+  Paint does not open these files itself. To keep one, turn its `document` into an SVG (shapes and text stay vectors) or a
+  PNG with the API service of [cloud API](cloud-api.md), from a source checkout:
+
+  ```sh
+  API_KEY_SHA256=$(printf %s "$KEY" | sha256sum | cut -d' ' -f1) HOST=127.0.0.1 PORT=8080 pnpm cloud &
+  jq '{formaat: "svg", tekening: .document}' .paint-data/documents/<id>.json \
+    | curl -sS -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' --data-binary @- \
+        http://127.0.0.1:8080/v1/tools/paint_omzetten \
+    | jq -r '.bestand.data' | base64 -d > drawing.svg
+  ```
+
+  Then open the SVG or PNG in Paint and save it as `.ifcx`. When you have what you want to keep, delete `.paint-data`
+  as a whole; nothing reads it any more. `.gitignore` keeps it out of Git until then, also the old token.
+
 ## Exit status
 
 | Status | Meaning |

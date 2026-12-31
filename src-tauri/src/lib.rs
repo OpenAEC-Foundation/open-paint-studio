@@ -4,6 +4,7 @@ mod environment;
 mod huisstijl;
 mod launch;
 mod openaec_agent;
+pub mod remote_paths;
 pub mod tool;
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
 #[cfg(target_os = "macos")]
@@ -41,7 +42,8 @@ pub fn run() {
         .manage(account::SigningIn::default())
         // AI assistants and scripts in the open app: paint-cli send, mcp and serve find it here (openaec/GIDS.md, De backend).
         .manage(openaec_agent::AgentState::default())
-        .invoke_handler(tauri::generate_handler![
+        // An assistant gives the file commands no path to another computer (src/remote_paths.rs).
+        .invoke_handler(remote_paths::guard(tauri::generate_handler![
             launch_file,
             read_launch_file,
             document::read_document,
@@ -67,7 +69,7 @@ pub fn run() {
             openaec_agent::host_read,
             openaec_agent::host_write,
             openaec_agent::host_call
-        ])
+        ]))
         .plugin(environment::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())

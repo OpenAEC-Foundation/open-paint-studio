@@ -13,3 +13,4 @@ playwright-report
 **/*.p12
 **/*.pfx
 native-signing.json
+.paint-data
