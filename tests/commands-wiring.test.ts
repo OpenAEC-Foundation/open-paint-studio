@@ -1,6 +1,6 @@
 // The screen and the list of commands belong together (openaec/GIDS.md 2a): what the screen gives is in
 // src/module/commands.json, what needs the open app is carried out by it, and check_buttons.py of the Blueprint agrees.
-// `pnpm check:buttons` runs this file.
+// `pnpm test:wiring` runs this file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';

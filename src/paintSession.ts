@@ -40,17 +40,25 @@ const nameOf = (doc: PaintDocument) => {
   return name;
 };
 
+// The session keeps an undo of its own too: one `paint-drawing:N` name for every change by a command of the module. It is
+// never used. edit.undo and edit.redo go to the undo of Paint (onCommand in App.tsx): never give them to the session.
+
+/** The window of the last mount. After a Fast Refresh React mounts again, with another ref: the session reads it here. */
+let current: () => Bridge;
+const bridge = () => current();
+const module: Module = {
+  // Paint has its tabs already, from the drafts.
+  create: () => {},
+  // To put a drawing back after a command that failed: the commands of the module change nothing then.
+  open: (text, kind) => { if (!text.startsWith('paint-drawing:')) throw new Error(`.${kind} is opened by Paint itself (file.open).`); },
+  write: () => nameOf(bridge().doc()),
+  run: (id, params) => bridge().run(id, params),
+};
+
 let started: Promise<void> | undefined;
-/** Once: React mounts twice in development. */
-export function startPaintSession(bridge: () => Bridge): Promise<void> {
-  const module: Module = {
-    // Paint has its tabs already, from the drafts.
-    create: () => {},
-    // To put a drawing back after a command that failed: the commands of the module change nothing then.
-    open: (text, kind) => { if (!text.startsWith('paint-drawing:')) throw new Error(`.${kind} is opened by Paint itself (file.open).`); },
-    write: () => nameOf(bridge().doc()),
-    run: (id, params) => bridge().run(id, params),
-  };
+/** The session starts once (React mounts twice in development); every mount gives its own window. */
+export function startPaintSession(window: () => Bridge): Promise<void> {
+  current = window;
   return started ??= startSession({
     commands: commands as unknown as Command[],
     module,
