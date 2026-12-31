@@ -43,3 +43,38 @@ test('cloud API: health, key, tools and paint_schalen on a PNG', async () => {
     await new Promise(done => server.close(done));
   }
 });
+
+test('cloud API: a tool that takes too long is stopped with a 504, and its slot is free at once', async () => {
+  const server = createCloudApi({ keyDigests: [digest], maxConcurrent: 1, timeoutMs: 1500, log: () => {} });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${base}${path}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  // Each fill of 8 megapixel takes a few hundred ms: this drawing needs well over ten seconds.
+  const fills = Array.from({ length: 40 }, (_, i) => ({ type: 'fill', at: { x: 10, y: 10 }, color: i % 2 ? '#ff0000' : '#00ff00' }));
+  const heavy = { format: 'openaec-paint', version: 1, name: 'zwaar', width: 4096, height: 2048, background: '#ffffff', operations: fills };
+  const small = { format: 'openaec-paint', version: 1, name: 'klein', width: 40, height: 30, background: '#ffffff', operations: [] };
+  try {
+    let started = Date.now();
+    const slow = await post('/v1/tools/paint_omzetten', { formaat: 'png', tekening: heavy });
+    assert.equal(slow.status, 504);
+    assert.equal((await slow.json() as { error_code: string }).error_code, 'TIJD_VERSTREKEN');
+    // In the request's own thread the answer would wait for the whole drawing.
+    assert.ok(Date.now() - started < 6000, `504 after ${Date.now() - started} ms`);
+
+    // The same over MCP: the worker is stopped and the request gets a 504.
+    started = Date.now();
+    const mcp = await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'paint_omzetten', arguments: { formaat: 'png', tekening: heavy } } },
+      { Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18' });
+    assert.equal(mcp.status, 504);
+    assert.ok(Date.now() - started < 6000, `504 after ${Date.now() - started} ms`);
+
+    // With one slot, a call right after a 504 runs (no 503) and works.
+    const next = await post('/v1/tools/paint_schalen', { breedte: 20, hoogte: 15, tekening: small });
+    assert.equal(next.status, 200);
+    assert.deepEqual([(await next.json() as { tekening: { width: number; height: number } }).tekening].map(doc => [doc.width, doc.height]), [[20, 15]]);
+  } finally {
+    await new Promise(done => server.close(done));
+  }
+});

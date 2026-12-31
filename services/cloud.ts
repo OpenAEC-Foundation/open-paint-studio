@@ -15,9 +15,11 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { createMcpHandler, isLegacyRequest, Server, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { packageVersion } from '../shared/version.js';
-import { ApiError, cloudToolDefinitions, cloudToolNames, openApiDocument, runCloudTool } from './cloud-tools.js';
+import { ApiError, cloudToolDefinitions, cloudToolNames, openApiDocument, type CloudToolResult } from './cloud-tools.js';
+import type { WorkerReply } from './cloud-worker.js';
 
 /**
  * Options of {@link createCloudApi}. Everything has a default; tests pass their own.
@@ -25,8 +27,9 @@ import { ApiError, cloudToolDefinitions, cloudToolNames, openApiDocument, runClo
  *   API_KEY_SHA256 and OPENAEC_API_SLEUTELS together. None, or one that is not 64 hex characters: an Error (that never
  *   shows the value, which may be a key itself).
  * - `maxConcurrent`: requests that run a tool or MCP at the same time (default 2); one more gets a 503 with Retry-After: 1.
+ *   A request runs its tools in a worker thread, one at a time, so at most this many workers run.
  * - `maxBodyBytes`: largest request body (default 2 MiB); larger gets a 413.
- * - `timeoutMs`: time per request (default 30 s); longer gets a 504.
+ * - `timeoutMs`: time per request (default 30 s); longer gets a 504, after the worker has been stopped.
  * - `log`: receives one record per request (method, path, status, time; never bodies or headers). Default: a JSON line on stdout.
  */
 export interface CloudApiOptions {
@@ -94,13 +97,71 @@ function authorized(header: string | undefined, digests: Buffer[]) {
   return digests.reduce((found, expected) => timingSafeEqual(digest, expected) || found, false);
 }
 
+// Under tsx (pnpm cloud, tests) this file is services/cloud.ts and the worker is still TypeScript; the loader of tsx
+// comes along through execArgv. Built, both are .js in dist-services.
+const workerUrl = new URL(import.meta.url.endsWith('.ts') ? './cloud-worker.ts' : './cloud-worker.js', import.meta.url);
+// The JavaScript heap of one call. Two of them and the service stay below 1 GB; canvas pixels are native memory
+// outside this cap, bounded by the 8-megapixel limit of the tools.
+const WORKER_LIMITS = { maxOldGenerationSizeMb: 320 };
+const timedOut = () => new ApiError(504, 'TIJD_VERSTREKEN', 'De bewerking duurde te lang.');
+const internal = () => new ApiError(500, 'INTERNE_FOUT', 'De dienst kon het verzoek niet verwerken.');
+
+/**
+ * The tool calls of one request: each in a fresh worker thread, one after another, so a request holds at most one
+ * worker. A call settles once its worker has exited, so the slot is free when the caller gets the answer.
+ */
+class ToolRun {
+  private worker: Worker | undefined;
+  private stopped = false;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  run(name: string, args: unknown): Promise<CloudToolResult> {
+    const next = this.queue.then(() => this.start(name, args));
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  /** Stops the running call (it gets a 504) and refuses later ones; resolves once the worker has exited. */
+  async stop() {
+    this.stopped = true;
+    await this.worker?.terminate();
+  }
+
+  private start(name: string, args: unknown) {
+    if (this.stopped) return Promise.reject(timedOut());
+    if (!cloudToolNames.includes(name)) return Promise.reject(new ApiError(404, 'ONBEKENDE_TOOL', 'Deze bewerking bestaat niet.'));
+    return new Promise<CloudToolResult>((resolveCall, reject) => {
+      let worker: Worker;
+      // Copying the input to the worker fails only for input that is nested too deeply.
+      try { worker = new Worker(workerUrl, { workerData: { name, args }, resourceLimits: WORKER_LIMITS }); }
+      catch { return reject(new ApiError(422, 'TE_DIEP', 'De invoer is te diep genest.')); }
+      this.worker = worker;
+      let outcome: (() => void) | undefined;
+      worker.once('message', (reply: WorkerReply) => {
+        outcome ??= 'result' in reply ? () => resolveCall(reply.result)
+          : () => reject(reply.error ? new ApiError(reply.error.status, reply.error.code, reply.error.melding, reply.error.remedie) : internal());
+        void worker.terminate();
+      });
+      worker.once('error', (error: Error & { code?: string }) => {
+        outcome ??= () => reject(error.code === 'ERR_WORKER_OUT_OF_MEMORY'
+          ? new ApiError(422, 'TE_COMPLEX', 'De bewerking heeft meer geheugen nodig dan toegestaan.', 'Stuur een kleinere tekening of afbeelding.')
+          : internal());
+      });
+      worker.once('exit', () => {
+        this.worker = undefined;
+        (outcome ?? (() => reject(this.stopped ? timedOut() : internal())))();
+      });
+    });
+  }
+}
+
 /** The MCP server of one request: the same tools and the same code as POST /v1/tools/{naam}. */
-function mcpServer(failed: (error: unknown) => Record<string, unknown>) {
+function mcpServer(failed: (error: unknown) => Record<string, unknown>, run: ToolRun) {
   const server = new Server({ name: 'open-paint-studio', version: packageVersion }, { capabilities: { tools: {} } });
   server.setRequestHandler('tools/list', async () => ({ tools: cloudToolDefinitions.map(tool => ({ ...tool, inputSchema: { ...tool.inputSchema, type: 'object' as const } })) }));
   server.setRequestHandler('tools/call', async request => {
     try {
-      const result = await runCloudTool(request.params.name, request.params.arguments ?? {});
+      const result = await run.run(request.params.name, request.params.arguments ?? {});
       return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], structuredContent: result as unknown as Record<string, unknown> };
     } catch (error) {
       return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(failed(error)) }] };
@@ -145,19 +206,20 @@ export function createCloudApi({ keyDigests = configuredKeyDigests(), maxConcurr
   const knownPaths = new Set(['/v1/health', '/v1/openapi.json', '/v1/tools', '/mcp', ...cloudToolNames.map(name => `/v1/tools/${name}`)]);
   const apiDescription = openApiDocument(packageVersion);
   let inFlight = 0;
+  const runs = new Set<ToolRun>();
 
   /**
    * MCP: a 2025-era client gets a stateless transport with JSON responses, a 2026 client the modern handler. That one
    * answers with one JSON body too, as the tools send no notifications before their result.
    */
-  async function serveMcp(request: Request, parsedBody: unknown, failed: (error: unknown) => Record<string, unknown>): Promise<Response> {
+  async function serveMcp(request: Request, parsedBody: unknown, failed: (error: unknown) => Record<string, unknown>, run: ToolRun): Promise<Response> {
     if (await isLegacyRequest(request, parsedBody, { maxRequestBodySize: maxBodyBytes })) {
-      const server = mcpServer(failed), transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      const server = mcpServer(failed, run), transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await server.connect(transport);
       try { return await transport.handleRequest(request, { parsedBody }); }
       finally { void transport.close().catch(() => {}); void server.close().catch(() => {}); }
     }
-    const handler = createMcpHandler(() => mcpServer(failed), { legacy: 'reject', maxRequestBodySize: maxBodyBytes });
+    const handler = createMcpHandler(() => mcpServer(failed, run), { legacy: 'reject', maxRequestBodySize: maxBodyBytes });
     try { return await handler.fetch(request, { parsedBody }); } finally { void handler.close().catch(() => {}); }
   }
 
@@ -194,22 +256,30 @@ export function createCloudApi({ keyDigests = configuredKeyDigests(), maxConcurr
       // Refuse before reading the body, so waiting requests take no memory.
       if (inFlight >= maxConcurrent) { response.setHeader('Retry-After', '1'); throw new ApiError(503, 'BEZET', 'Alle plaatsen voor bewerkingen zijn bezet.'); }
       inFlight++;
-      let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ApiError(504, 'TIJD_VERSTREKEN', 'De bewerking duurde te lang.')), timeoutMs); });
-      // The work keeps its slot until it is done, also after a 504: the processor is still busy with it.
+      const run = new ToolRun();
+      runs.add(run);
+      let released = false, expired = false, timer: NodeJS.Timeout | undefined;
+      const release = () => { if (!released) { released = true; inFlight--; runs.delete(run); } };
+      // Out of time: stop the worker, then free the slot and answer 504, so a caller that retries at once finds it free.
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { expired = true; void run.stop().finally(() => { release(); reject(timedOut()); }); }, timeoutMs);
+      });
       const work = (async () => {
         const body = await readBody(request, maxBodyBytes), payload = parseJson(body);
-        if (tool !== undefined) return reply(200, await runCloudTool(tool, payload));
-        await sendWebResponse(await serveMcp(webRequest(request, body), payload, failed), response);
+        if (tool !== undefined) return reply(200, await run.run(tool, payload));
+        const answer = await serveMcp(webRequest(request, body), payload, failed, run);
+        if (!expired) await sendWebResponse(answer, response);
       })();
-      work.catch(() => {}).finally(() => { clearTimeout(timer); inFlight--; });
-      await Promise.race([work, timeout]);
+      work.catch(() => {}).finally(() => { clearTimeout(timer); release(); });
+      // Once expired, the 504 is the answer, whatever the work did.
+      await Promise.race([work.then(() => expired ? timeout : undefined, error => { if (expired) return timeout; throw error; }), timeout]);
     } catch (error) {
       if (!response.headersSent) reply(error instanceof ApiError ? error.status : 500, failed(error));
       else if (!response.writableEnded) response.destroy();
     }
   });
   server.requestTimeout = 15_000; server.headersTimeout = 10_000;
+  server.on('close', () => { for (const run of runs) void run.stop(); });
   return server;
 }
 
