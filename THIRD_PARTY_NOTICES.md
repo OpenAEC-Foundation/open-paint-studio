@@ -13,3 +13,7 @@ New Paint editor, shared document model, API, MCP and build/signing scripts are 
 ## Saving IFCX without loss
 
 `openaec/crates/openaec-file` and `openaec/crates/openaec-command` (desktop app), and `src/openaec-kit` (every version), are shared OpenAEC code from [OpenAEC-Blueprint](https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint), under LGPL-3.0-only. They contain `ifcx-save` from [OpenAEC-Foundation/ifcx](https://github.com/OpenAEC-Foundation/ifcx). The commit is in `openaec/taken-over.json`.
+
+## The house style of the company
+
+`openaec/crates/openaec-huisstijl` (desktop app) is shared OpenAEC code from [OpenAEC-Blueprint](https://github.com/OpenAEC-Foundation/OpenAEC-Blueprint), under LGPL-3.0-only, copied unchanged; the commit is in `openaec/taken-over.json`. The fonts in its `openaec/fonts` (Inter, Space Grotesk, JetBrains Mono), which its house style maker builds into the desktop program, are under the SIL Open Font License 1.1, as above. Its Rust dependencies (serde_yaml, ureq with rustls and webpki-roots) keep their own licenses; `src-tauri/Cargo.lock` has the exact versions.

@@ -1,4 +1,5 @@
 mod document;
+mod huisstijl;
 mod launch;
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
 #[cfg(target_os = "macos")]
@@ -25,7 +26,7 @@ pub fn run() {
     let paths = launch::launch_paths(std::env::args_os().skip(1));
     tauri::Builder::default()
         .manage(OpenFiles(Mutex::new(paths.into())))
-        .invoke_handler(tauri::generate_handler![launch_file, read_launch_file, document::read_document, document::save_document])
+        .invoke_handler(tauri::generate_handler![launch_file, read_launch_file, document::read_document, document::save_document, huisstijl::huisstijl_status, huisstijl::huisstijl_open_folder, huisstijl::huisstijl_clear, huisstijl::huisstijl_logo])
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::default().build())

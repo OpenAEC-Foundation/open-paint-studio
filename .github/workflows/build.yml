@@ -25,6 +25,8 @@ jobs:
         run: pnpm check:blueprint
       - run: pnpm build
       - run: pnpm test
+      - name: Test the house style crate (the Rust that comes with the runner)
+        run: cargo test --manifest-path openaec/crates/openaec-huisstijl/Cargo.toml
       - name: Use the runner-provided Chrome browser
         run: google-chrome --version
       - run: PAINT_TEST_PRODUCTION=1 PAINT_TEST_BROWSER_CHANNEL=chrome pnpm test:ui
