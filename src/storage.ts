@@ -137,8 +137,13 @@ async function restore(): Promise<Restored> {
     if (full.length && (found.time > time || !tabs.some(drawn))) { active = full.some(tab => tab.id === found.active) ? found.active : full[0].id; time = found.time; }
     take(full);
   }
-  // Drafts in no list at all: their list could not be written.
-  if (others.length || !reloaded) take((await loadTabs(keys.filter(key => key.startsWith('tab-') && !listed.has(key)))).filter(drawn));
+  // Drafts in no list at all: their list could not be written. Each one goes to one window only: the window that takes
+  // it lists it at its first save, and a window that starts before that would see it as loose still.
+  if (others.length || !reloaded) {
+    const loose: string[] = [];
+    for (const key of keys) if (key.startsWith('tab-') && !listed.has(key) && (!navigator.locks || await claim(key))) loose.push(key);
+    take((await loadTabs(loose)).filter(drawn));
+  }
   if (!tabs.length) tabs = [{ id: keys.includes(id) || listed.has(id) ? `tab-${crypto.randomUUID()}` : id, saved: false }];
   if (!tabs.some(tab => tab.id === active)) active = tabs[0].id;
   // The drawings stay where they are; only the lists change hands, with the first save of this window. Nothing is written
