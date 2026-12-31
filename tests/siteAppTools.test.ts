@@ -7,7 +7,7 @@ import type { RenderedCanvas } from '../src/documentCommands.js';
 import { readFileSync } from 'node:fs';
 import { createSiteAppTools, siteAppToolDefinitions, MAX_CAPTURE_CHARS, type PaintHost } from '../src/siteAppTools.js';
 import { installSiteAppTools } from '../src/supercloud/appTools.js';
-import { apply } from '../src/module/module.js';
+import { apply } from '../src/module/commands.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);

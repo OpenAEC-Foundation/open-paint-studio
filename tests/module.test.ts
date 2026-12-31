@@ -11,7 +11,7 @@ import { encodeRasterIfcx, places, readIfcxText } from '../shared/ifcx.js';
 import { projectText } from '../src/project.js';
 import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
-import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, write, type Context, type ExportFormat } from '../src/module/module.js';
+import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, write, type Context, type ExportFormat } from '../src/module/commands.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);

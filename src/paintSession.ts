@@ -1,7 +1,7 @@
 // Paint behind the session of the OpenAEC kit (src/openaec-kit/session.ts, issue #22), as a bridge. Every button, menu and
 // key gives a command to the session; it checks the parameters and does the commands of the module one at a time. Paint
 // keeps its tabs, its undo, its drafts (storage.ts) and its saving: those commands go back to Paint with onCommand (App.tsx).
-import { commands, moduleCommands, type Params } from './module/module';
+import { commands, moduleCommands, type Params } from './module/commands';
 import { startSession, type About, type Command, type Module } from './openaec-kit/session';
 import type { PaintDocument } from '../shared/document';
 import type { Label } from './labels';

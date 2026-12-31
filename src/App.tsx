@@ -30,7 +30,7 @@ import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersi
 import { isPlatformBuild, publicAsset } from './supercloud/platform';
 import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, logoOperation, rasteriseLogo, type HouseStyle } from './huisstijl';
 import HuisstijlDialog from './components/HuisstijlDialog';
-import { apply, type Context, type Params } from './module/module';
+import { apply, type Context, type Params } from './module/commands';
 import { execute, NotNow, onCommand, Told, type About, type By } from './openaec-kit/session';
 import { aboutLabels, atOnce, changesDrawing, startPaintSession, type Bridge } from './paintSession';
 import { match } from './keys';
