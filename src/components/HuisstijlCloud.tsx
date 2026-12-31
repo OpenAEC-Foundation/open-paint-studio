@@ -34,7 +34,7 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
     loadTradeNames(host).then(found => {
       if (mine !== turn.current) return;
       setNames(found); setTradeName(firstTradeName(found, chosen.current.tradeName));
-      // Asking may have renewed the sign-in, and the new one may not fit in the credential store.
+      // Asking may have renewed the sign-in, and the new one may be in memory only.
       void loadAccount().then(next => { if (mine === turn.current) setAccount(next); });
     }, e => { if (mine === turn.current) { setNamesFailed(true); failed(e); } });
   }, [open, host, attempt]);
@@ -51,7 +51,10 @@ export default function HuisstijlCloud({ open, style, onChange, language, t }: {
   const accountFailed = (e: unknown) => setError(accountErrorLabel(e));
   const enter = () => run('signingIn', async () => setAccount(await signIn(language)), accountFailed);
   const leave = () => run('signingOut', async () => setAccount(await signOut()), accountFailed);
-  const fetchStyle = () => run('fetching', async () => onChange(await fetchHouseStyle(host, tradeName)), failed);
+  // Fetching may have renewed the sign-in too, also when it failed after that: look again where it is kept.
+  const fetchStyle = () => run('fetching', async () => {
+    try { onChange(await fetchHouseStyle(host, tradeName)); } finally { setAccount(await loadAccount()); }
+  }, failed);
 
   /** The button below the choice: fetch, or load the trade names again when that failed. Never a fetch without a trade name. */
   function proceed() {

@@ -5,7 +5,7 @@ import { call, onDesktop } from './huisstijl';
 import type { Label } from './labels';
 
 export interface Environment { host: string; soort?: string | null }
-export interface Account { signedIn: boolean; name: string; email: string; environments: Environment[]; /** Only until Paint closes: the credential store has no room for it. */ untilClosed?: boolean }
+export interface Account { signedIn: boolean; name: string; email: string; environments: Environment[]; /** Only until Paint closes: it is in memory, not in the credential store. */ untilClosed?: boolean }
 export const SIGNED_OUT: Account = { signedIn: false, name: '', email: '', environments: [] };
 
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';

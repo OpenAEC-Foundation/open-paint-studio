@@ -227,20 +227,24 @@ test.describe('desktop app', () => {
     await expect(cloud(page).locator('.huisstijl-error')).toBeVisible(); await expect(cloudButton(page, 'Ophalen')).toBeEnabled(); expect(await count('huisstijl_fetch')).toBe(1);
   });
 
-  test('a sign-in that does not fit in the credential store: the window says it lasts only until Paint closes, in Dutch and English', async ({ page }) => {
+  test('a sign-in that is only in memory: the window says it lasts until Paint closes, in Dutch and English', async ({ page }) => {
     await desktop(page, { account: sam });
-    for (const [language, name, environment, message] of [
-      ['nl', 'Huisstijl', 'Omgeving', 'Paint onthoudt deze aanmelding alleen tot je Paint sluit'],
-      ['en', 'House style', 'Environment', 'Paint only remembers this sign-in until you close it'],
+    for (const [language, name, environment, fetch, message] of [
+      ['nl', 'Huisstijl', 'Omgeving', 'Ophalen', 'Paint onthoudt deze aanmelding alleen tot je Paint sluit; de andere OpenAEC-tools hebben haar niet.'],
+      ['en', 'House style', 'Environment', 'Fetch', 'Paint keeps this sign-in only until you close it; the other OpenAEC tools do not have it.'],
     ]) {
       if (language === 'en') { await page.evaluate(() => localStorage.setItem('paint-language', 'en')); await page.reload(); }
       const area = page.getByRole('dialog', { name }).locator('.huisstijl-cloud');
       await page.getByRole('button', { name, exact: true }).click();
       await expect(area.getByLabel(environment)).toHaveValue('voorbeeld'); await expect(area.getByRole('note')).toHaveCount(0);
-      // Asking for the trade names renewed the sign-in, and the new one did not fit: Paint asks who is signed in again.
+      // Asking for the trade names renewed the sign-in, and the new one is in memory only: Paint asks who is signed in again.
       await mock(page, state => { state.account = { ...(state.account as object), untilClosed: true }; });
       await area.getByLabel(environment).selectOption('advies');
-      await expect(area.getByRole('note')).toContainText(message);
+      await expect(area.getByRole('note')).toHaveText(message);
+      // Fetching renewed it once more, and this one is in the credential store: Paint looks after that too.
+      await mock(page, state => { state.account = { ...(state.account as object), untilClosed: false }; });
+      await area.getByRole('button', { name: fetch, exact: true }).click();
+      await expect(area.getByRole('note')).toHaveCount(0);
     }
   });
 
