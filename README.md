@@ -32,6 +32,7 @@ The Forge dark theme with all objects selected using Ctrl+A.
 - Several drawings in one window, each in its own tab with its own undo steps, file and draft. New and Open use a new tab; closing one asks first when it has changes that are not in a file.
 - Undo/redo (40 recent document states), Ctrl+wheel zoom, middle-button drag to pan, pixel grid and local draft recovery using IndexedDB.
 - Ctrl+A selects all objects together for moving, resizing or deleting; text fields retain normal text selection.
+- The house style of your company in the desktop app, shared with the other OpenAEC tools: from a folder with a `brand.yaml`, or from a SuperCloud environment with an OpenAEC account. Its colors join the palette, and its logo goes in the drawing as an object or as a watermark.
 - Dutch and English; the OpenAEC-Blueprint themes light, dark, Blueprint, high contrast dark and high contrast light. Fonts are bundled for offline use.
 
 ## Run
@@ -70,11 +71,20 @@ The same image tools also run as a service for apps, scripts and AI agents of a 
 
 ## SuperCloud workplace
 
-`pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image (only in the SuperCloud web workplace; the desktop app does not connect to the SuperCloud). `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
+`pnpm build:platform` builds `dist-platform/`: the same editor as a tool for the workplace of the OpenAEC SuperCloud. It opens and saves files in Docs. Ctrl+S saves a new version in the image's own format, and Ctrl+Shift+S saves as another format or as an `.ifcx` project. The SuperCloud assistant can read and edit the image (only in the SuperCloud web workplace; the desktop app only connects to the SuperCloud to fetch a house style). `pnpm test:werkplek` tests the bundle in a fake workplace with the host's sandbox and CSP. See [SuperCloud](docs/SUPERCLOUD.md).
 
 ## Privacy
 
-The desktop app sends nothing about you or your drawings: no account, no telemetry, no update check. See [PRIVACY.md](PRIVACY.md) for the only network connections (the WebView2 download during installation, and a link you click). The SuperCloud section of [PRIVACY.md](PRIVACY.md) concerns the separate web build for the SuperCloud workplace; the desktop app does not connect to the SuperCloud.
+The desktop app never sends your drawings: no telemetry, no update check, and no account needed. Its only network connections, described in [PRIVACY.md](PRIVACY.md):
+
+| When | Where to |
+| --- | --- |
+| Installing on Windows without WebView2 | Microsoft |
+| You click the link in Settings | `github.com` |
+| You sign in or out with an OpenAEC account in the House style window | `cloud.open-aec.eu`, signing in through your own browser |
+| You are signed in and open that window or fetch the house style | your own SuperCloud environment |
+
+The SuperCloud section of [PRIVACY.md](PRIVACY.md) concerns the separate web build for the SuperCloud workplace.
 
 ## Style provenance
 

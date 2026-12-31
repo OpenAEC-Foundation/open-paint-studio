@@ -1,5 +1,6 @@
-// The house style of the company (issue #23): in the browser always OpenAEC; in the desktop app a folder with brand.yaml.
-// The desktop app is played with a stand-in for the Tauri commands of openaec-huisstijl; no Rust is needed.
+// The house style of the company (issue #23): in the browser always OpenAEC; in the desktop app a folder with brand.yaml, or
+// a trade name of the SuperCloud with the OpenAEC account. The desktop app is played with a stand-in for the Tauri commands
+// of openaec-huisstijl and openaec-account; no Rust is needed, and nothing signs in or goes over the network.
 import { test, expect, type Page } from '@playwright/test';
 import { createCanvas } from '@napi-rs/canvas';
 
@@ -10,6 +11,8 @@ const dialog = (page: Page) => page.getByRole('dialog', { name: 'Huisstijl' });
 const insertLogo = (page: Page) => page.getByRole('button', { name: 'Logo invoegen', exact: true });
 const choose = (page: Page) => dialog(page).getByRole('button', { name: 'Map kiezen…', exact: true });
 const reset = (page: Page) => dialog(page).getByRole('button', { name: 'OpenAEC-huisstijl gebruiken', exact: true });
+const cloud = (page: Page) => dialog(page).getByRole('region', { name: 'Uit de SuperCloud' });
+const cloudButton = (page: Page, name: string) => cloud(page).getByRole('button', { name, exact: true });
 /** The color on the screen at a canvas pixel. */
 const color = (page: Page, x: number, y: number) => page.locator('canvas.drawing').first().evaluate((element, [px, py]) => {
   const canvas = element as HTMLCanvasElement, [, w, h] = /(\d+) × (\d+)/.exec(document.querySelector('.canvas-caption')!.textContent!)!;
@@ -28,7 +31,18 @@ function installed(tradeName: string, colors: { key: string; hex: string }[], wa
 const voorbeeldbouw = installed('Voorbeeldbouw B.V.', [{ key: 'accent', hex: '#0E7C66' }, { key: 'extra', hex: '#C2410C' }, { key: 'primary', hex: '#1B3A5C' }, { key: 'kapot', hex: 'blauw' }, { key: 'secondary', hex: '#F2A900' }], ['Lettertype "Gotham" staat niet op deze computer']);
 const brandColors = ['#1b3a5c', '#f2a900', '#0e7c66', '#c2410c'];
 
-type Mock = { installed: unknown; logo: string | null; folder: string | null; next: unknown; fail: string | null; calls: { command: string; args: Record<string, unknown> }[] };
+/** Someone signed in with the OpenAEC account, and what the environments of the SuperCloud give. */
+const sam = { signedIn: true, name: 'Sam Voorbeeld', email: 'sam@example.com', environments: [{ host: 'voorbeeld', soort: 'Lid' }, { host: 'advies', soort: 'Lid' }], cloud: 'https://cloud.example' };
+const nobody = { signedIn: false, name: null, email: null, environments: [], cloud: 'https://cloud.example' };
+const names = { voorbeeld: [{ naam: 'Voorbeeld Infra', standaard: false, actief: true, bedrijf: null }, { naam: 'Voorbeeld Bouw', standaard: true, actief: true, bedrijf: null }], advies: [{ naam: 'Advies B.V.', standaard: true, actief: true, bedrijf: null }] };
+const cloudStyle = (() => { const next = installed('Voorbeeld Bouw', [{ key: 'primary', hex: '#1F6F43' }]); Object.assign(next.summary, { origin: 'cloud', host: 'voorbeeld.cloud.example', view: 'lid', updated: '2026-12-01 10:00:00', skipped: ['logo white: not_found'] }); return next; })();
+
+type Mock = {
+  installed: unknown; logo: string | null; folder: string | null; next: unknown; fail: string | null; calls: { command: string; args: Record<string, unknown> }[];
+  account: unknown; sam: unknown; nobody: unknown; names: Record<string, unknown>; cloudStyle: unknown; cloudFail: string | null;
+  /** The browser comes back: signed in, or with an error. */
+  finish?: (error?: string) => void;
+};
 /** The desktop app: the Tauri commands of the house style answered in the page itself. */
 async function desktop(page: Page, start: Partial<Mock> = {}) {
   await page.addInitScript((state: Mock) => {
@@ -41,11 +55,17 @@ async function desktop(page: Page, start: Partial<Mock> = {}) {
         case 'plugin:dialog|open': return mock.folder;
         case 'huisstijl_open_folder': if (mock.fail) throw mock.fail; mock.installed = mock.next; return mock.next;
         case 'huisstijl_clear': mock.installed = null; return null;
+        case 'account_status': return mock.account;
+        case 'account_sign_in': return new Promise((resolve, reject) => { mock.finish = error => { mock.finish = undefined; if (error) reject(error); else { mock.account = mock.sam; resolve(mock.account); } }; });
+        case 'account_cancel': mock.finish?.('cancelled'); return null;
+        case 'account_sign_out': mock.account = mock.nobody; return mock.account;
+        case 'huisstijl_trade_names': if (mock.cloudFail) throw mock.cloudFail; return mock.names[args.host as string];
+        case 'huisstijl_fetch': if (mock.cloudFail) throw mock.cloudFail; mock.installed = mock.cloudStyle; return mock.cloudStyle;
         case 'launch_file': return null;
         default: return 1;
       }
     } } });
-  }, { installed: null, logo, folder, next: voorbeeldbouw, fail: null, calls: [], ...start });
+  }, { installed: null, logo, folder, next: voorbeeldbouw, fail: null, calls: [], account: nobody, sam, nobody, names, cloudStyle, cloudFail: null, ...start });
   await page.goto('/'); await saved(page);
 }
 const mock = <T>(page: Page, change: (state: Mock) => T) => page.evaluate(`(${change.toString()})(window.huisstijlMock)`) as Promise<T>;
@@ -66,6 +86,7 @@ test('in the browser the house style is OpenAEC, and cannot be chosen', async ({
   await expect(dialog(page)).toContainText('De huisstijl kies je in de desktop-app.');
   await expect(dialog(page).getByRole('button', { name: 'Map kiezen…' })).toHaveCount(0); await expect(dialog(page).getByRole('button', { name: 'OpenAEC-huisstijl gebruiken' })).toHaveCount(0);
   await expect(dialog(page).locator('img.huisstijl-logo')).toHaveCount(0);
+  await expect(cloud(page)).toHaveCount(0); await expect(dialog(page).getByRole('button', { name: 'Inloggen' })).toHaveCount(0);
 });
 
 test.describe('desktop app', () => {
@@ -110,6 +131,77 @@ test.describe('desktop app', () => {
     expect(await color(page, width / 2, height / 2)).toEqual([255, 255, 255, 255]);
     await page.keyboard.press('Control+z');
     await expect(items(page)).toHaveCount(0); await expect.poll(() => color(page, width - margin - 10, height - margin - 10)).toEqual([255, 255, 255, 255]);
+  });
+
+  test('the logo as a watermark: large, in the middle, see-through, and one undo takes it away', async ({ page }) => {
+    await desktop(page, { installed: voorbeeldbouw });
+    const [width, height] = await size(page);
+    await page.getByRole('button', { name: 'Watermerk', exact: true }).click();
+    await expect(items(page)).toHaveCount(1); await expect(items(page).first()).toContainText('Afbeelding'); await expect(items(page).first()).toHaveClass(/picked/);
+    const surface = (await page.getByLabel('Drawing surface', { exact: true }).boundingBox())!, outline = (await page.locator('.selection-outline').boundingBox())!;
+    expect(Math.abs(surface.x + surface.width / 2 - (outline.x + outline.width / 2))).toBeLessThan(3); expect(Math.abs(surface.y + surface.height / 2 - (outline.y + outline.height / 2))).toBeLessThan(3);
+    expect(Math.abs(Math.max(outline.width / surface.width, outline.height / surface.height) - 0.6)).toBeLessThan(0.02);
+    // 18% rose on white.
+    const soft = [250, 214, 222, 255];
+    await expect.poll(async () => Math.max(...(await color(page, width / 2, height / 2)).map((value, n) => Math.abs(value - soft[n])))).toBeLessThan(4);
+    expect(await color(page, 5, 5)).toEqual([255, 255, 255, 255]);
+    await page.keyboard.press('Control+z');
+    await expect(items(page)).toHaveCount(0); await expect.poll(() => color(page, width / 2, height / 2)).toEqual([255, 255, 255, 255]);
+  });
+
+  test('from the SuperCloud: sign in, choose the environment and the trade name, fetch, sign out', async ({ page }) => {
+    await desktop(page); await status(page).click();
+    await expect(cloud(page)).toContainText('Log in met je OpenAEC-account');
+    // Looking who is signed in is all that happens by itself.
+    expect((await calls(page)).filter(command => /account|trade|fetch/.test(command)).every(command => command === 'account_status')).toBe(true);
+    await cloudButton(page, 'Inloggen').click();
+    await expect(cloud(page).getByRole('status')).toContainText('Ga verder in je browser');
+    expect((await mock(page, state => state.calls.find(call => call.command === 'account_sign_in')))?.args).toEqual({ language: 'nl' });
+    await mock(page, state => state.finish!());
+    await expect(cloud(page)).toContainText('Ingelogd als Sam Voorbeeld');
+    const environment = cloud(page).getByLabel('Omgeving'), tradeName = cloud(page).getByLabel('Handelsnaam');
+    await expect(environment).toHaveValue('voorbeeld'); await expect(tradeName).toHaveValue('Voorbeeld Bouw');
+    await environment.selectOption('advies'); await expect(tradeName).toHaveValue('Advies B.V.');
+    await environment.selectOption('voorbeeld'); await expect(tradeName).toHaveValue('Voorbeeld Bouw');
+    await cloudButton(page, 'Ophalen').click();
+    await expect(status(page)).toHaveText('Huisstijl: Voorbeeld Bouw');
+    expect((await mock(page, state => state.calls.find(call => call.command === 'huisstijl_fetch')))?.args).toEqual({ host: 'voorbeeld', tradeName: 'Voorbeeld Bouw' });
+    // A member does not see the admin fields (kvk, IBAN): no error. What could not be fetched is a warning.
+    await expect(dialog(page).locator('.huisstijl-error')).toHaveCount(0); await expect(dialog(page).locator('.help-notes li')).toHaveText(['logo white: not_found']);
+    await expect(dialog(page).locator('.huisstijl-details')).toContainText('Voorbeeld Bouw, uit de SuperCloud (voorbeeld.cloud.example)');
+    expect(await page.locator('.brand-palette button').evaluateAll(buttons => buttons.map(b => b.getAttribute('title')))).toEqual(['#1f6f43']);
+    // Signed out, the house style stays.
+    await cloudButton(page, 'Uitloggen').click(); await expect(cloudButton(page, 'Inloggen')).toBeEnabled(); await expect(status(page)).toHaveText('Huisstijl: Voorbeeld Bouw');
+  });
+
+  test('signing in can be cancelled, with the button or by closing the window, and says what went wrong', async ({ page }) => {
+    await desktop(page); await status(page).click();
+    await cloudButton(page, 'Inloggen').click(); await cloudButton(page, 'Annuleren').click();
+    await expect(cloudButton(page, 'Inloggen')).toBeEnabled(); await expect(dialog(page).locator('.huisstijl-error')).toHaveCount(0);
+    await cloudButton(page, 'Inloggen').click(); await dialog(page).getByRole('button', { name: 'Close' }).click();
+    await expect.poll(async () => (await calls(page)).filter(command => command === 'account_cancel').length).toBe(2);
+    await status(page).click();
+    for (const [code, message] of [['port_in_use', 'een andere OpenAEC-tool is al aan het inloggen'], ['access_denied', 'geen toegang gegeven'], ['offline', 'Geen verbinding met de OpenAEC-cloud'], ['credential_store', 'Een map kiezen werkt zonder account']]) {
+      await cloudButton(page, 'Inloggen').click(); await expect(cloud(page).getByRole('status')).toBeVisible();
+      await page.evaluate(error => (window as unknown as { huisstijlMock: Mock }).huisstijlMock.finish!(error), code);
+      await expect(cloud(page).locator('.huisstijl-error')).toContainText(message);
+    }
+    // The way with a folder does not need the account.
+    await choose(page).click(); await expect(status(page)).toHaveText('Huisstijl: Voorbeeldbouw B.V.');
+  });
+
+  test('offline, no rights, no environments, signed out: a message, and the house style stays', async ({ page }) => {
+    await desktop(page, { installed: voorbeeldbouw, account: sam, cloudFail: 'offline' });
+    await status(page).click();
+    await expect(cloud(page).locator('.huisstijl-error')).toHaveText('Geen verbinding met de omgeving. Controleer je internetverbinding.');
+    await mock(page, state => { state.cloudFail = 'forbidden'; }); await cloudButton(page, 'Ophalen').click();
+    await expect(cloud(page).locator('.huisstijl-error')).toHaveText('Je mag de huisstijl van deze omgeving niet lezen.');
+    await mock(page, state => { state.cloudFail = 'signed_out'; }); await cloudButton(page, 'Ophalen').click();
+    await expect(cloud(page).locator('.huisstijl-error')).toHaveText('Je bent niet meer ingelogd. Log opnieuw in.'); await expect(cloudButton(page, 'Inloggen')).toBeEnabled();
+    await expect(status(page)).toHaveText('Huisstijl: Voorbeeldbouw B.V.');
+    await dialog(page).getByRole('button', { name: 'Close' }).click();
+    await mock(page, state => { state.account = { ...(state.sam as object), environments: [] }; }); await status(page).click();
+    await expect(cloud(page)).toContainText('Je bent nog geen lid van een omgeving'); await expect(cloudButton(page, 'Ophalen')).toHaveCount(0); await expect(cloud(page).locator('.huisstijl-error')).toHaveCount(0);
   });
 
   test('back to the OpenAEC house style', async ({ page }) => {
