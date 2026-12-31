@@ -457,7 +457,7 @@ export default function App() {
     setSaveAsFormat(formatOf(docsFile?.file.name ?? '') ?? 'ifcx');
     setFileOpen(false); setModal('saveAs');
   }, [docsFile, doc.name]);
-  const lastFile = useRef<{ doc?: PaintDocument; format?: string; time: number }>({ time: 0 });
+  const lastFile = useRef<{ doc?: PaintDocument; format?: string; time: number }>({ time: -Infinity });
   /** Whether this is a double click: the same drawing in the same format was asked for a moment ago. */
   const twice = useCallback((format: string) => {
     const { doc, format: before, time } = lastFile.current, now = performance.now();
@@ -511,7 +511,8 @@ export default function App() {
     } catch (error) { fail(docsHost ? hostErrorMessage(error) : error); }
     finally { setBusy(false); }
   }, [docsHost, encode, openSaveAs, prepare, twice, saveInDocs, saveOnDisk, patchTab, fail, notify, t]);
-  saveAgain.current = elsewhere => { lastFile.current.time = 0; void save(elsewhere); };
+  // Not a double click. -Infinity, not 0: performance.now() counts from the page load, so 0 is not long ago in the first 800 ms.
+  saveAgain.current = elsewhere => { lastFile.current.time = -Infinity; void save(elsewhere); };
   exportToDocs.current = async ({ naam, formaat }) => {
     if (!docsHost) throw new Error('geen_docs: Paint is hier niet met Docs verbonden');
     const { docsFile: file } = live.current, readOnly = file?.readOnly; // canSaveVersion makes `file` null for TypeScript
