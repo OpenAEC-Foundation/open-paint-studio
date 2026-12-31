@@ -1,9 +1,12 @@
 use std::{ffi::OsString, fs::File, io::Read, path::{Path, PathBuf}};
 
-/// The files among the arguments. A relative one is looked for in each of `folders` (environment.rs); an absolute one stays as it is.
+/// The files among the arguments. An absolute path stays as it is. A relative one is looked for in each of `folders`
+/// (environment.rs), and without any in the current folder.
 pub fn launch_paths(arguments: impl Iterator<Item = OsString>, folders: &[PathBuf]) -> Vec<PathBuf> {
+    let here = [PathBuf::new()];
+    let folders = if folders.is_empty() { &here } else { folders };
     arguments.filter(|value| !value.to_string_lossy().starts_with('-'))
-        .filter_map(|value| folders.iter().map(|folder| folder.join(&value)).find(|path| path.is_file())).collect()
+        .filter_map(|value| folders.iter().map(|folder| folder.join(&value)).find(|path| path.is_file())).collect() // joining an absolute path gives that path
 }
 
 /// A photo is in a drawing twice (shared/ifcx.ts).
@@ -49,6 +52,15 @@ mod tests {
         assert!(find("nowhere.png").is_empty());
         assert_eq!(launch_paths([second.join("plan.png").into_os_string()].into_iter(), &[first.clone()]), [second.join("plan.png")]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn without_any_folder_no_argument_is_lost() {
+        let path = std::env::temp_dir().join(format!("paint nowhere {}.png", std::process::id()));
+        std::fs::write(&path, b"image").unwrap();
+        // Cargo runs the tests in the folder of the crate.
+        let paths = launch_paths([path.clone().into_os_string(), "Cargo.toml".into(), "no such file.png".into()].into_iter(), &[]);
+        assert_eq!(paths, [path.clone(), PathBuf::from("Cargo.toml")]);
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn oversized_launch_file_is_rejected_before_reading() {

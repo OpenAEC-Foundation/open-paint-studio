@@ -1,6 +1,7 @@
 //! OpenAEC Linux: the streamed environment of the OpenAEC SuperCloud, which starts the extracted AppImage in a container
-//! (OpenAEC-Blueprint#61). It tells the app what it needs in environment variables; the README lists them. Without those
-//! variables, and on Windows and macOS, nothing changes.
+//! (OpenAEC-Blueprint#61). It tells the app what it needs in environment variables; the README lists them. Those work on
+//! every system, and without them nothing changes. The settings for drawing without a graphics card and SIGTERM are only
+//! for Linux.
 use std::path::PathBuf;
 
 /// The value of a variable; one that is empty counts as not set.
@@ -36,7 +37,8 @@ pub fn work_folder() -> Option<PathBuf> {
 }
 
 /// Where a relative start argument may be. The AppImage moves to its own folder before the app starts (WebKit looks for
-/// its helpers from there), so there the folder the user was in comes from `OWD` (the AppImage) or `PWD` (the shell).
+/// its helpers from there), so there the folder the user was in comes from `OWD` (the AppImage) or `PWD` (the shell). None
+/// at all when nothing says so, as with a start by systemd.
 pub fn start_folders() -> Vec<PathBuf> {
     folders_for(|name| folder(variable(name)), variable("APPDIR").is_some())
 }
@@ -160,6 +162,7 @@ mod tests {
         assert_eq!(folders_for(all, true), ["/OWD", "/PWD", "/OPENAEC_MAP"].map(PathBuf::from));
         assert_eq!(folders_for(all, false), ["", "/OPENAEC_MAP"].map(PathBuf::from));
         assert_eq!(folders_for(|_| None, false), [PathBuf::new()], "an ordinary computer: as it was");
+        assert!(folders_for(|_| None, true).is_empty(), "launch_paths handles that");
     }
 
     #[test]

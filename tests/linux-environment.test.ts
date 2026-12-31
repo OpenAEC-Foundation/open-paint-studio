@@ -79,6 +79,12 @@ test('both workflows build without the display libraries and check the AppImage'
   }
 });
 
+test('the container is a fixed one and Paint does not run as root in it', () => {
+  const script = read('scripts', 'check-appimage.sh');
+  assert.match(script, /^image=debian:13-slim@sha256:[0-9a-f]{64}$/m);
+  assert.match(script, /runuser -u paint -- bash \/input\/check\.sh --inside/);
+});
+
 // On Windows, plain `bash` can be WSL; use the bash that ships with Git for Windows instead.
 function findBash(): string | undefined {
   if (process.platform !== 'win32') return 'bash';
@@ -97,9 +103,9 @@ test('the check of the AppImage passes a good one and stops at every fault', { s
   screen('window', n => n < 3000 ? [n % 100, 40, 80] : [240, 240, 240]);
   screen('image', n => n < 3000 ? [n % 100, 40, 80] : n < 5000 ? [10, 230, 90] : [240, 240, 240]);
   try {
-    // The made-up app keeps what is on its screen, and its draft, in its home folder.
+    // The made-up app keeps its draft in its home folder, and what is on its screen where the screenshot finds it.
     const compositor = program('compositor', ': > "$XDG_RUNTIME_DIR/wayland-0"; exec sleep 300');
-    const grim = program('grim', `if [ "$1" = -t ]; then cat "${unix(dir)}/$(cat "$HOME/screen").ppm" > "$3"; else : > "$1"; fi`);
+    const grim = program('grim', `if [ "$1" = -t ]; then cat "${unix(dir)}/$(cat "$XDG_RUNTIME_DIR/screen").ppm" > "$3"; else : > "$1"; fi`);
     const check = (mode: string) => {
       const appimage = program(`${mode}.AppImage`, `[ "$1" = --appimage-extract ] || exit 3
 mkdir -p squashfs-root/usr/lib
@@ -107,10 +113,11 @@ if [ ${mode} = wayland ]; then : > squashfs-root/usr/lib/libwayland-client.so.0;
 cat > squashfs-root/AppRun <<'APP'
 #!/bin/bash
 mode=${mode}; [ $mode != stops ] || exit 0
-echo "[openaec] managed=true updates=$([ $mode = updates ] && echo true || echo false) gpu=false folder=$OPENAEC_MAP"
-if [ -n "\${1:-}" ] && [ -f "$PWD/$1" ]; then echo image > "$HOME/draft"; fi
-if [ $mode = blank ]; then echo blank; else cat "$HOME/draft" 2>/dev/null || echo window; fi > "$HOME/screen"
-end() { [ $mode != forgets ] || rm -f "$HOME/draft"; echo '[openaec] SIGTERM: '"$([ $mode = late ] && echo 'the page did not answer in time' || echo 'the drafts are on disk')"; exit $([ $mode = crashes ] && echo 1 || echo 0); }
+echo "[openaec] managed=$([ -n "\${OPENAEC_BEHEERD:-}" ] && echo true || echo false) updates=$([ $mode = updates ] || [ -z "\${OPENAEC_BEHEERD:-}" ] && echo true || echo false) gpu=false folder=\${OPENAEC_MAP:-}"
+case "\${1:-}" in '') file= ;; /*) file=$1; [ $mode != relative ] || file= ;; *) file=$PWD/$1 ;; esac
+if [ -f "$file" ]; then echo image > "$HOME/draft"; fi
+if [ $mode = blank ]; then echo blank; else cat "$HOME/draft" 2>/dev/null || echo window; fi > "$XDG_RUNTIME_DIR/screen"
+end() { rm -f "$XDG_RUNTIME_DIR/screen"; [ $mode != forgets ] || rm -f "$HOME/draft"; echo '[openaec] SIGTERM: '"$([ $mode = late ] && echo 'the page did not answer in time' || echo 'the drafts are on disk')"; exit $([ $mode = crashes ] && echo 1 || echo 0); }
 if [ $mode = stays ]; then trap '' TERM; else trap end TERM; fi
 while :; do sleep 0.1; done
 APP
@@ -126,7 +133,7 @@ chmod +x squashfs-root/AppRun`);
     for (const [mode, message] of Object.entries({
       wayland: /libwayland-client\.so\.0 is in the AppImage/, stops: /empty: the app stopped by itself/, blank: /empty: the window is empty or incomplete/,
       updates: /the environment is not recognised/, stays: /still running 3 seconds after SIGTERM/, late: /the drafts were not finished on SIGTERM/,
-      crashes: /exit code 1 after SIGTERM/, forgets: /draft: the window is empty or incomplete/,
+      crashes: /exit code 1 after SIGTERM/, forgets: /draft: the window is empty or incomplete/, relative: /bare: the window is empty or incomplete/,
     })) { const { status, output } = check(mode); assert.equal(status, 1, `${mode}\n${output}`); assert.match(output, message); }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 });

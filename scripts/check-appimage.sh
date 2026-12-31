@@ -12,7 +12,9 @@ set -euo pipefail
 # The display libraries of the computer itself: an older copy in the AppImage clashes with a newer Mesa and leaves the
 # window empty (EGL_BAD_PARAMETER, openaec/GIDS.md).
 excluded='libwayland-client.so*;libwayland-cursor.so*;libwayland-egl.so*;libwayland-server.so*;libxkbcommon.so*;libxcb-randr.so*;libxcb-render.so*;libxcb-shm.so*;libXau.so*;libXdmcp.so*'
-image=debian:13-slim
+# Fixed, so a release does not change by itself. To renew: the first line of `docker buildx imagetools inspect
+# debian:13-slim` with "Digest:" (the digest of the whole tag, not that of one platform).
+image=debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 packages='labwc grim libgtk-3-0t64 libegl1 libgl1 libgles2 libgbm1 libgl1-mesa-dri fonts-dejavu-core'
 wait_seconds=${CHECK_WAIT:-90}   # for the window to be drawn, in software on a shared computer
 rest_seconds=${CHECK_REST:-10}   # before the memory is measured
@@ -66,7 +68,10 @@ memory() {
 start() { # NAME FOLDER [ARGUMENT...]
   name=$1; log="$out/$1.log"; local folder=$2; shift 2
   # PWD as a shell gives it; AppRun itself moves to its own folder.
-  (cd "$folder" && exec "${clean[@]}" PWD="$folder" WAYLAND_DISPLAY="$display" OPENAEC_BEHEERD=1 OPENAEC_MAP="$work" "$root/AppRun" "$@") > "$log" 2>&1 &
+  local settings=(PWD="$folder" OPENAEC_BEHEERD=1 OPENAEC_MAP="$work"); expected="managed=true updates=false gpu=false folder=$work"
+  # As systemd or a menu does: no variable that says anything, and a home of its own, so without the drafts of the others.
+  if [ "$name" = bare ]; then settings=(HOME="$tmp/other"); expected='managed=false updates=true gpu=false folder='; fi
+  (cd "$folder" && exec "${clean[@]}" WAYLAND_DISPLAY="$display" "${settings[@]}" "$root/AppRun" "$@") > "$log" 2>&1 &
   app=$!
 }
 
@@ -100,7 +105,7 @@ stop() {
   app=''
   [ $status -eq 0 ] || fail "$name: exit code $status after SIGTERM"
   grep -qF '[openaec] SIGTERM: the drafts are on disk' "$log" || fail "$name: the drafts were not finished on SIGTERM"
-  grep -qF "[openaec] managed=true updates=false gpu=false folder=$work" "$log" || fail "$name: the environment is not recognised"
+  grep -qxF "[openaec] $expected" "$log" || fail "$name: the environment is not recognised"
   if grep -Eiq 'panicked at|EGL_BAD|Could not create default EGL display|Failed to initialize gtk|cannot open display|undefined symbol' "$log"; then fail "$name: an error in the log"; fi
   echo "$name: stopped on SIGTERM, drafts written"
 }
@@ -123,7 +128,7 @@ inside() { # APPIMAGE OUTPUT-FOLDER
   done
 
   work="$tmp/openaec"
-  mkdir -p "$work/drawings" "$tmp/home" "$tmp/run"; chmod 700 "$tmp/run"
+  mkdir -p "$work/drawings" "$tmp/home" "$tmp/other" "$tmp/run"; chmod 700 "$tmp/run"
   clean=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$tmp/home" LANG=C.UTF-8 XDG_RUNTIME_DIR="$tmp/run")
   "${clean[@]}" WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 $compositor > "$out/compositor.log" 2>&1 &
   screen=$!
@@ -148,6 +153,8 @@ inside() { # APPIMAGE OUTPUT-FOLDER
   base64 -d <<< "$colour_png" > "$work/drawings/plan.png"
   start file "$work/drawings" plan.png; see yes; stop
 
+  start bare / "$work/drawings/plan.png"; see yes; stop
+
   # The image was in no file of Paint yet. Gone from the disk, it can only come from the draft.
   rm "$work/drawings/plan.png"
   start draft "$work"; see yes; stop
@@ -162,9 +169,13 @@ main() {
   [ $# -eq 2 ] || { echo 'Usage: scripts/check-appimage.sh APPIMAGE OUTPUT-FOLDER | --excluded' >&2; exit 2; }
   [ -f "$1" ] || { echo "Not found: $1" >&2; exit 1; }
   mkdir -p "$2"
-  # No --device and no --privileged: a container has no graphics card and no FUSE of its own.
+  # No --device and no --privileged: a container has no graphics card and no FUSE of its own. Root only installs; the
+  # compositor and Paint run as an ordinary user, because root would hide a fault with permissions.
   docker run --rm -v "$(realpath "$1"):/input/paint.AppImage:ro" -v "$(realpath "${BASH_SOURCE[0]}"):/input/check.sh:ro" -v "$(realpath "$2"):/output" "$image" \
-    bash -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $packages > /dev/null && bash /input/check.sh --inside /input/paint.AppImage /output"
+    bash -c "set -e; echo 'Acquire::Retries \"5\";' > /etc/apt/apt.conf.d/80-retries
+      apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $packages > /dev/null
+      useradd -m paint; chown paint /output
+      exec runuser -u paint -- bash /input/check.sh --inside /input/paint.AppImage /output"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
