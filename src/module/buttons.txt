@@ -1,4 +1,20 @@
-# What a person does that gives no command, with the reason: only what is about the screen itself, or "not yet: …".
+# What a person does that gives no command, with the reason (openaec/check/check_buttons.py, openaec/GIDS.md 2a).
+# Only what is about the screen itself, or "not yet: ...". Each line is "<file>: <handler> # <reason>".
+
+# Components
+src/components/Dialog.tsx: close # closes the window
+src/components/Drawer.tsx: close # closes the panel
+src/components/Drawer.tsx: event => { if (event.key !== 'Tab') return; // Round and round in the panel, not on to the page behind it. const buttons # moves the focus round in the panel
+src/components/HuisstijlDialog.tsx: () => void run(clearHouseStyle) # the house style of this computer, a setting and not the drawing
+src/components/HuisstijlDialog.tsx: () => void run(chooseHouseStyleFolder) # opens a window to choose the house style of this computer, a setting and not the drawing
+src/components/ribbon/RibbonMenu.tsx: escape # closes a menu
+src/components/ribbon/RibbonMenu.tsx: event => { if ((event.target as HTMLElement).closest('button')) details.current!.open = false; } # closes the menu after a choice; the button itself gives its command
+src/components/SizeField.tsx: event => { if (event.detail === 0) step(by); /* from the keyboard; the mouse was handled above */ } # gives the size to onChange; the App says what it does with it
+src/components/SizeField.tsx: event => { setTyped(event.target.value); const number = Math.round(Number(event.target.value)); if (event.target.value & # a field: gives the size to onChange; the App says what it does with it
+src/components/TitleBar.tsx: () => void windowAction('minimize') # the window
+src/components/TitleBar.tsx: () => void windowAction('toggleMaximize') # the window
+src/components/TitleBar.tsx: () => void windowAction('close') # the window
+
 # App.tsx
 src/App.tsx: e => void pickFile(e.target.files?.[0]) # the file picked in Paint's own open window: file.open without a path opens that window
 src/App.tsx: ()=>void exportPng() # gives file.export through Paint's own export dialog; file.export via the session is for assistants
