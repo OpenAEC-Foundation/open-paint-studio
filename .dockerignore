@@ -5,7 +5,6 @@ src-tauri/target
 src-tauri/gen
 tests/saver/target
 openaec/crates/*/target
-.paint-data
 test-results
 playwright-report
 **/.env*
@@ -14,3 +13,4 @@ playwright-report
 **/*.p12
 **/*.pfx
 native-signing.json
+.paint-data

@@ -38,7 +38,8 @@ function rememberTab(id?: string) {
 }
 /** The open tabs of a window: the keys of their drafts, the one in front, and for those that are in a file what was in them then. */
 export type OpenTabs = { ids: string[]; active: string; saved: Record<string, string> };
-type DraftTab = { id: string; document?: PaintDocument; saved: boolean; file?: Opened };
+/** `chosen` of the file: the person opened or saved it (App.tsx). Drafts of before #22 do not have it. */
+type DraftTab = { id: string; document?: PaintDocument; saved: boolean; file?: Opened & { chosen?: boolean } };
 /** The file a drawing came from: without it the next save would not know what someone else put in it. */
 const fileOf = (id: string) => `file-${id}`;
 export type Restored = { tabs: DraftTab[]; active: string; damaged: boolean; error?: unknown };
@@ -161,11 +162,11 @@ async function restore(): Promise<Restored> {
 }
 /** Writes drawings and the list that names them, all or nothing. At once when the drafts are open, so it also counts while the window is closing. */
 let takenOver: { windows: string[]; blank: string[] } | undefined;
-export async function saveDrafts(drawings: [id: string, doc: PaintDocument][], open: OpenTabs, closed: string[], files: [id: string, file: Opened | null][] = []) {
+export async function saveDrafts(drawings: [id: string, doc: PaintDocument][], open: OpenTabs, closed: string[], files: [id: string, file: (Opened & { chosen?: boolean }) | null][] = []) {
   const db = draftDb && database ? draftDb : draftDb = await openDrafts();
   await transaction(db, 'readwrite', store => {
     for (const [id, value] of drawings) store.put(value, id);
-    for (const [id, file] of files) if (file) store.put({ path: file.path, text: file.text, name: file.name }, fileOf(id)); else store.delete(fileOf(id));
+    for (const [id, file] of files) if (file) store.put({ path: file.path, text: file.text, name: file.name, chosen: file.chosen }, fileOf(id)); else store.delete(fileOf(id));
     for (const id of [...closed, ...takenOver?.blank ?? []]) { store.delete(id); store.delete(fileOf(id)); }
     for (const other of takenOver?.windows ?? []) { store.delete(tabsOf(other)); store.delete(savedAt(other)); }
     store.put(open, tabsOf(windowId)); store.put(Date.now(), savedAt(windowId));
@@ -182,12 +183,16 @@ export function readSetting(key: string): string | null {
 export function writeSetting(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* no storage in this frame; the setting lasts this session */ }
 }
+/** The folder of OPENAEC_MAP, where the dialogs start (src-tauri/src/environment.rs); without it the system chooses, as ever. */
+const workFolder = () => (window as { __PAINT_WORK_FOLDER__?: string }).__PAINT_WORK_FOLDER__;
+/** A name goes in the work folder; a path keeps its own. */
+export const placeFor = (name: string, folder = workFolder()) => folder && !/[/\\]/.test(name) ? `${folder.replace(/[/\\]$/, '')}/${name}` : name;
 export async function saveFile(title: string, data: Blob, extension: string) {
   const name = `${fileName(title.replace(/\.[^.]*$/, ''))}.${extension}`;
   if (isDesktop()) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const { writeFile } = await import('@tauri-apps/plugin-fs');
-    const path = await save({ defaultPath: name, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+    const path = await save({ defaultPath: placeFor(name), filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
     if (!path) return false;
     await writeFile(path, new Uint8Array(await data.arrayBuffer()));
   } else {
@@ -200,7 +205,7 @@ const invoke = async <T>(command: string, parameters: object) => (await import('
 /** Lets the user choose files on this computer (desktop app); null when they did not. */
 export async function chooseFiles(name: string, extensions: string[]): Promise<File & { path: string } | null> {
   const { open } = await import('@tauri-apps/plugin-dialog');
-  const path = await open({ multiple: false, directory: false, filters: [{ name, extensions }] });
+  const folder = workFolder(), path = await open({ multiple: false, directory: false, filters: [{ name, extensions }], ...(folder && { defaultPath: folder }) });
   return path ? readFrom(path) : null;
 }
 export const baseName = (path: string) => path.split(/[/\\]/).pop() ?? path;
@@ -209,7 +214,7 @@ export const readFrom = async (path: string) => withPath(await invoke<ArrayBuffe
 export async function choosePath(name: string, extension: string): Promise<string | null> {
   const { save } = await import('@tauri-apps/plugin-dialog');
   const ask = (defaultPath: string) => save({ defaultPath, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] }), right = (path: string) => path.toLowerCase().endsWith(`.${extension}`);
-  const path = await ask(name);
+  const path = await ask(placeFor(name));
   if (!path || right(path)) return path;
   // Not every system adds the extension. Asked again with it: then the system also says when that file is there already.
   const again = await ask(`${path}.${extension}`);

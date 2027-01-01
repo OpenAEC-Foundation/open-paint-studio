@@ -31,6 +31,9 @@ jobs:
       # newest matching versions; the app itself builds with src-tauri/Cargo.lock.
       - name: Test the house style crate (the Rust that comes with the runner)
         run: cargo test --manifest-path openaec/crates/openaec-huisstijl/Cargo.toml
+      # Its credential store (keyring) builds against D-Bus on Linux; the desktop job gets it with GTK.
+      - name: Test the account crate (an imitated cloud, no real sign-in)
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev && cargo test --manifest-path openaec/crates/openaec-account/Cargo.toml
       - name: Use the runner-provided Chrome browser
         run: google-chrome --version
       - run: PAINT_TEST_PRODUCTION=1 PAINT_TEST_BROWSER_CHANNEL=chrome pnpm test:ui
@@ -74,6 +77,22 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
       - run: pnpm install --frozen-lockfile
+      # rust-cache keeps the crate v8 as built but drops the library its build script downloaded (gn_out), so linking
+      # paint-cli would fail. Then the crate is built again, and its build script downloads the library again.
+      - name: Bring back the V8 library of paint-cli
+        shell: bash
+        run: |
+          [ -d src-tauri/target ] || exit 0 # no cache: cargo gets it by itself
+          find src-tauri/target -mindepth 2 -maxdepth 3 -type d -name build 2>/dev/null | while IFS= read -r build; do
+            profile="$(dirname "$build")"
+            if [ -z "$(find "$build/gn_out" "$profile/gn_out" -name '*rusty_v8*' 2>/dev/null | head -n 1)" ]; then
+              rm -rf "$build"/v8 "$build"/v8-* "$profile"/.fingerprint/v8-*
+            fi
+          done
+      # The credential store of the account (keyring) builds against D-Bus.
+      - name: Test the Rust of the app and paint-cli
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libdbus-1-dev && cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Import optional Windows signing certificate
         if: runner.os == 'Windows'
         shell: pwsh
@@ -110,6 +129,9 @@ jobs:
             security list-keychains -d user -s "$RUNNER_TEMP/paint.keychain-db" login.keychain-db
             rm "$RUNNER_TEMP/paint.p12"
           fi
+      - name: Keep the display libraries of the computer out of the AppImage
+        if: runner.os == 'Linux'
+        run: echo "LINUXDEPLOY_EXCLUDED_LIBRARIES=$(bash scripts/check-appimage.sh --excluded)" >> "$GITHUB_ENV"
       - name: Native build
         shell: bash
         env:
@@ -131,6 +153,43 @@ jobs:
           else
             pnpm tauri build --bundles '${{ matrix.bundles }}'
           fi
+      - name: Start the AppImage as OpenAEC Linux does
+        if: runner.os == 'Linux'
+        run: bash scripts/check-appimage.sh src-tauri/target/release/bundle/appimage/*.AppImage appimage-check
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: appimage-check
+          path: appimage-check/
+          if-no-files-found: ignore
+      # paint-cli does what every OpenAEC tool promises (openaec/GIDS.md). --app is left out: it would open the app on a screen.
+      - name: Check paint-cli with check_tool.py
+        shell: bash
+        run: |
+          changes=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            case "$line" in ''|'#'*) ;; *) changes+=(--change "$line") ;; esac
+          done < openaec/changes.txt
+          python=python3 cli=src-tauri/target/release/paint-cli
+          if [ "$RUNNER_OS" = Windows ]; then python=python cli="$cli.exe"; fi
+          "$python" openaec/check/check_tool.py "$cli" --file openaec/everything.ifcx "${changes[@]}"
+      # The open app: an assistant's commands reach it, and the document moves along when it opens and closes (#22 part 4).
+      # check_tool.py starts it on an Xvfb screen nobody sees. --commands-only leaves out the updater, which is not wired yet.
+      - name: Check paint-cli with the open app
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y xvfb
+          # Without a screen check_tool.py says "not tried" for the open app, and that would pass.
+          command -v Xvfb >/dev/null || { echo 'Xvfb is missing, so the open app would not be tried'; exit 1; }
+          changes=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in ''|'#'*) ;; *) changes+=(--change "$line") ;; esac
+          done < openaec/changes.txt
+          python3 openaec/check/check_tool.py src-tauri/target/release/paint-cli --file openaec/everything.ifcx "${changes[@]}" \
+            --app src-tauri/target/release/openaec-paint-studio --commands-only | tee "$RUNNER_TEMP/check-app.txt"
+          if grep -F 'not tried: there is no screen' "$RUNNER_TEMP/check-app.txt"; then echo 'The open app was not tried'; exit 1; fi
       - name: Sign and verify distributable artifacts
         if: github.event_name == 'workflow_dispatch' && inputs.sign
         env:

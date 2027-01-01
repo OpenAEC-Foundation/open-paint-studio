@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:47831; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {
@@ -34,6 +34,9 @@
     "copyright": "OpenAEC contributors. Brand assets: OpenAEC Foundation, CC BY-SA 4.0.",
     "resources": {
       "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
+      "../public/licenses/CanvasKit-LICENSE.txt": "licenses/CanvasKit-LICENSE.txt",
+      "../public/licenses/CanvasKit-THIRD-PARTY.txt": "licenses/CanvasKit-THIRD-PARTY.txt",
+      "../public/licenses/Liberation-OFL.txt": "licenses/Liberation-OFL.txt",
       "../openaec/LICENSE-LGPL-3.0": "licenses/LICENSE-LGPL-3.0",
       "../openaec/LICENSE-GPL-3.0": "licenses/LICENSE-GPL-3.0"
     },
@@ -44,6 +47,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "macOS": {
+      "entitlements": "Entitlements.plist"
+    },
     "linux": {
       "deb": {
         "depends": [],

@@ -3,7 +3,6 @@ dist/
 dist-services/
 src-tauri/target/
 src-tauri/gen/
-.paint-data/
 .env
 *.key
 *.pem
@@ -18,3 +17,5 @@ dist-platform/
 tests/saver/target/
 openaec/crates/*/target/
 openaec/crates/*/Cargo.lock
+# The data of the old local API (until #22); docs/CLI.md says what to do with it.
+.paint-data/

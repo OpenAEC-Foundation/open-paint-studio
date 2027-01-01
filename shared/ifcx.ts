@@ -1,5 +1,6 @@
 import { encode, decode } from 'cborg';
 import { z } from 'zod';
+import { fromBase64 } from './base64.js';
 import { packageVersion } from './version.js';
 import { documentSchema, embeddedImage, newDocument, operationTypes, type PaintDocument } from './document.js';
 import { idFrom } from '../src/openaec-kit/ids.js';
@@ -24,8 +25,7 @@ const containerSchema = z.object({
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
 function crc32(bytes: Uint8Array, from: number, to: number) { let crc = 0xffffffff; for (let i = from; i < to; i++) crc = crcTable[(crc ^ bytes[i]) & 255] ^ (crc >>> 8); return (crc ^ 0xffffffff) >>> 0; }
 function pngBytes(uri: string) {
-  const binary = atob(uri.slice('data:image/png;base64,'.length));
-  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+  const bytes = fromBase64(uri.slice('data:image/png;base64,'.length));
   const signature = [137,80,78,71,13,10,26,10];
   if (bytes.length < 33 || signature.some((value,index) => bytes[index] !== value) ||
       String.fromCharCode(...bytes.slice(12,16)) !== 'IHDR') throw new Error('Invalid embedded PNG');
@@ -199,18 +199,54 @@ export async function encodeRasterIfcx(document: string | object, binary = false
     if (blob.size > maxBytes) throw tooLarge(); // It could not be opened again.
     return blob;
   }
+  return new Blob([await ifcxbBytes(text) as BlobPart],{type:'application/octet-stream'});
+}
+/** The bytes of an .ifcxb of this text. Where there is no CompressionStream (the program without a window), fflate packs it. */
+export async function ifcxbBytes(text: string): Promise<Uint8Array> {
   const body = encodeBinary(text), bytes = new Uint8Array(body.length+3);
   bytes.set([0xd9,0xd9,0xf7]); bytes.set(body,3); // RFC 8949 self-described CBOR.
   if (bytes.length > maxBytes) throw tooLarge();
-  const compressed = await boundedBytes(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip')));
-  return new Blob([compressed as BlobPart],{type:'application/octet-stream'});
+  if (typeof CompressionStream === 'function' && typeof Blob === 'function') return boundedBytes(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip')));
+  // Loaded only here, so the web page does not carry it. No time in the header: the same drawing gives the same bytes.
+  const { gzipSync } = await import('fflate'), packed = gzipSync(bytes, { mtime: 0 });
+  if (packed.length > maxBytes) throw tooLarge();
+  return packed;
+}
+/** Unpacks gzip, at most maxBytes: a small file that unpacks to gigabytes is refused before it is there. */
+async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'function' && typeof Blob === 'function') return boundedBytes(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')));
+  const { Gunzip } = await import('fflate'), chunks: Uint8Array[] = [], step = 16_384;
+  // fflate does not check what each part (member) of the file ends with: the CRC-32 and the length of what it unpacks to.
+  // A browser does, so a file that is cut off, also in those last 8 bytes, does not open here either.
+  let length = 0, crc = 0xffffffff, size = 0;
+  const damaged = () => new Error('This .ifcxb is damaged or cut off.');
+  const ends = (end: number) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset + end - 8, 8);
+    if (end < 8 || view.getUint32(0, true) !== (crc ^ 0xffffffff) >>> 0 || view.getUint32(4, true) !== size >>> 0) throw damaged();
+    crc = 0xffffffff; size = 0;
+  };
+  const unpack = new Gunzip(chunk => {
+    length += chunk.length; if (length > maxBytes) throw tooLarge();
+    for (let i = 0; i < chunk.length; i++) crc = crcTable[(crc ^ chunk[i]) & 255] ^ (crc >>> 8);
+    size += chunk.length; chunks.push(chunk);
+  });
+  // Where the next part starts, the one before it has ended: all it unpacks to has been given.
+  unpack.onmember = ends;
+  try {
+    // A bit at a time: one step of 16 kB unpacks to at most about 16 MB.
+    for (let at = 0; at < bytes.length; at += step) unpack.push(bytes.subarray(at, at + step), at + step >= bytes.length);
+  } catch (error) { throw error instanceof Error && error.message === tooLarge().message ? error : damaged(); }
+  ends(bytes.length);
+  const all = new Uint8Array(length); let offset = 0;
+  for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; }
+  return all;
 }
 
 /** The text of a file, exactly as it is: a number that goes through JavaScript can lose digits. */
 export async function textOfIfcx(input: Uint8Array): Promise<string> {
   if (input.length > maxBytes) throw tooLarge();
   let bytes = input;
-  if (bytes[0]===0x1f && bytes[1]===0x8b) bytes = await boundedBytes(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')));
+  if (bytes[0]===0x1f && bytes[1]===0x8b) bytes = await gunzip(bytes);
   return bytes[0]===0xd9 && bytes[1]===0xd9 && bytes[2]===0xf7
     ? jsonText(decode(bytes.subarray(3), {rejectDuplicateMapKeys:true}))
     : new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);

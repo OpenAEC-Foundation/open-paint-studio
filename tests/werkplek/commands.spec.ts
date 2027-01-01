@@ -45,3 +45,17 @@ test('ribbon buttons and keys work in the frame of the workplace', async ({ page
   expect(await page.evaluate(() => (window as unknown as Host).werkplek.problems), 'CSP violations or errors in the frame').toEqual([]);
   expect(errors, 'console errors').toEqual([]);
 });
+
+test('the frame of the workplace has no AI: no button, no request, nothing said about it', async ({ page }) => {
+  const requests: string[] = [], said: string[] = [];
+  page.on('request', request => requests.push(request.url())); page.on('console', message => said.push(message.text()));
+  await page.goto('/');
+  await page.evaluate(() => (window as unknown as Host).werkplek.start({ taal: 'nl', thema: 'light' }));
+  const app = page.frameLocator('iframe');
+  await expect(app.locator('.statusbar')).toBeVisible(); await page.waitForTimeout(1000);
+  await expect(app.locator('.ai-status')).toHaveCount(0); await expect(app.getByRole('button', { name: 'Verbinden met AI' })).toHaveCount(0);
+  // The window of AI is a chunk of its own: it is not even loaded, and nothing goes to the link of the desktop app.
+  expect(requests.filter(url => /AiDialog|ipc\.localhost|127\.0\.0\.1:47831/.test(url))).toEqual([]);
+  expect(said.filter(text => /\bAI\b|agent|assistant/i.test(text))).toEqual([]);
+  expect(await page.evaluate(() => (window as unknown as Host).werkplek.problems)).toEqual([]);
+});

@@ -1,0 +1,23 @@
+/* "Verbinden met AI": as the house style window (refinements.css). */
+.ai-connect { margin: 0 0 6px; overflow-wrap: anywhere; }
+.ai-copy { margin: 0 0 12px; }
+.ai-json { margin: 0 0 14px; }
+.ai-json summary { cursor: pointer; color: var(--oa-text-secondary); }
+.ai-json pre { max-height: 160px; overflow: auto; margin: 8px 0; padding: 8px; border: 1px solid var(--oa-border); border-radius: 6px; font-size: 12px; white-space: pre; }
+.ai-settings { margin: 0; padding: 0; border: 0; min-width: 0; }
+.ai-settings:disabled { opacity: .7; }
+.ai-launcher { margin: 0 0 10px; color: var(--oa-text-secondary); }
+.dialog-body .ai-allow { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0 0 14px; }
+.ai-details dd { min-width: 0; }
+.ai-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.ai-folder span { flex: 1 1 100%; min-width: 0; overflow-wrap: break-word; }
+.dialog-body .ai-error { color: var(--oa-error); }
+.ai-folder button { flex: none; }
+.ai-recent { margin-top: 14px; border-top: 1px solid var(--oa-border); padding-top: 10px; }
+.ai-recent h3 { margin: 0 0 6px; }
+.ai-recent ol { list-style: none; margin: 0; padding: 0; max-height: 160px; overflow: auto; font-size: 12px; }
+.ai-recent li { padding: 3px 0; overflow-wrap: anywhere; }
+.ai-recent time { color: var(--oa-text-secondary); font-variant-numeric: tabular-nums; }
+.ai-recent code { display: inline; padding: 0; margin: 0; border: 0; background: none; }
+.ai-recent .ai-refused { color: var(--oa-text-secondary); }
+.ai-recent p { margin: 0; }

@@ -1,6 +1,6 @@
 // Every key of the app is a command (issue #22). The app still decides when a key counts (App.tsx): not in a window, and
 // while typing only Ctrl+S and Ctrl+O. Delete only takes the selection away with the select tool, outside the document tabs.
-import type { Params } from './module/module';
+import type { Params } from './module/commands';
 
 /** `ctrl` and `shift`: true when the key has to be held with it, false when it may not be, left out when either is fine. */
 export type Key = { key: string; ctrl?: boolean; shift?: boolean; command: string; params?: Params };

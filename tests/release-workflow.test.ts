@@ -37,9 +37,23 @@ test('the Windows check requires a timestamp and the expected publisher', () => 
   assert.match(fn, /\$sig\.Status -ne 'Valid'/);
   assert.match(fn, /TimeStamperCertificate/);
   assert.match(fn, /-cne \$Publisher/);
-  for (const file of ['\\$setup\\.FullName \\$publisher', "'openaec-paint-studio\\.exe' = \\$publisher", "'uninstall\\.exe' = \\$publisher", "'WebView2Loader\\.dll' = 'Microsoft Corporation'"]) {
+  for (const file of ['\\$setup\\.FullName \\$publisher', "'openaec-paint-studio\\.exe' = \\$publisher", "'paint-cli\\.exe' = \\$publisher", "'uninstall\\.exe' = \\$publisher", "'WebView2Loader\\.dll' = 'Microsoft Corporation'"]) {
     assert.match(release, new RegExp(file), `release.yml does not check ${file}`);
   }
+});
+
+test('every release checks paint-cli as it is shipped', () => {
+  // Windows: installed and run. macOS: merged for both processors (Tauri CLI 2.12 does not), signed with the hardened
+  // runtime and allowed to compile JavaScript for V8, and run from the dmg. Linux: run from the .deb and through the AppImage.
+  assert.match(release, /\$inspect = & \(Join-Path \$dir 'paint-cli\.exe'\) run --cmd document\.inspect/);
+  assert.match(release, /pnpm tauri build "\$\{args\[@\]\}" --no-bundle\r?\n\s*lipo -create -output src-tauri\/target\/universal-apple-darwin\/release\/paint-cli [^\r\n]+\r?\n\s*pnpm tauri bundle "\$\{args\[@\]\}"/);
+  for (const check of [/cli="\$app\/Contents\/MacOS\/paint-cli"/, /codesign --verify --strict --verbose=2 "\$cli"/, /flags=\.\*runtime/, /lipo -info "\$cli" \| grep x86_64 \| grep arm64/, /--entitlements - --xml "\$cli" \| grep com\.apple\.security\.cs\.allow-jit/, /"\$cli" run --cmd document\.inspect/, /APPIMAGE_EXTRACT_AND_RUN=1 "\$appimage" --cli run/]) {
+    assert.match(release, check);
+  }
+  const entitlements = readFileSync(join(root, 'src-tauri', 'Entitlements.plist'), 'utf8');
+  assert.match(entitlements, /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
+  const config = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  assert.equal(config.bundle.macOS.entitlements, 'Entitlements.plist');
 });
 
 const powershell = process.platform === 'win32' && ['pwsh', 'powershell'].find((exe) => spawnSync(exe, ['-NoProfile', '-Command', 'exit 0']).status === 0);

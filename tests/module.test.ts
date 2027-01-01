@@ -4,14 +4,16 @@ import { createRequire } from 'node:module';
 import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { readFileSync } from 'node:fs';
+import { gzipSync } from 'fflate';
+import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas';
 import { documentSchema, newDocument, withIds, type PaintDocument } from '../shared/document.js';
 import { renderPng } from '../services/renderer.js';
-import { encodeRasterIfcx, places, readIfcxText } from '../shared/ifcx.js';
+import { encodeRasterIfcx, ifcxbBytes, places, readIfcxText, textOfIfcx } from '../shared/ifcx.js';
 import { projectText } from '../src/project.js';
 import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
-import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, write, type Context, type ExportFormat } from '../src/module/module.js';
+import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, told, write, type Context, type ExportFormat } from '../src/module/commands.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
@@ -330,7 +332,7 @@ async function bundle() {
   const vite = createRequire(import.meta.url).resolve('vite');
   const esbuild = createRequire(vite)('esbuild') as { build(options: object): Promise<{ outputFiles: { text: string }[] }> };
   const { outputFiles } = await esbuild.build({
-    entryPoints: [fileURLToPath(new URL('../src/module/module.ts', import.meta.url))], bundle: true, write: false,
+    entryPoints: [fileURLToPath(new URL('../src/module/commands.ts', import.meta.url))], bundle: true, write: false,
     format: 'iife', globalName: 'openaec', platform: 'browser', target: 'es2023', charset: 'utf8', loader: { '.ifcx': 'json' },
     define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'process.env.NODE_ENV': '"production"' },
   });
@@ -338,10 +340,13 @@ async function bundle() {
 }
 
 test('without a window: the bundle runs in a bare engine and keeps one drawing (openaec_session::js::Script)', async () => {
-  const code = await bundle(), written: string[] = [];
+  const code = await bundle(), written: string[] = [], packedOut: Uint8Array[] = [];
   assert.doesNotMatch(code, /@napi-rs|react-dom|@tauri-apps/);
   // No window, no document, no canvas: only what the prelude of openaec-session gives as well.
-  const engine = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, atob, btoa, openaecHost: { writeText: (path: string, kind: string, text: string) => { written.push(`${kind} ${text.slice(0, 4)}`); return `/out/${path}`; } } });
+  const engine = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, atob, btoa, openaecHost: {
+    writeText: (path: string, kind: string, text: string) => { written.push(`${kind} ${text.slice(0, 4)}`); return `/out/${path}`; },
+    writeBytes: (path: string, kind: string, bytes: Uint8Array) => { written.push(`${kind} ${bytes.length > 0}`); packedOut.push(bytes); return `/out/${path}`; },
+  } });
   vm.runInContext(code, engine);
   const openaec = vm.runInContext('openaec', engine) as Bundled, plain = (value: unknown) => JSON.parse(JSON.stringify(value));
   assert.equal(vm.runInContext('typeof window + typeof document + typeof OffscreenCanvas', engine), 'undefinedundefinedundefined');
@@ -359,7 +364,7 @@ test('without a window: the bundle runs in a bare engine and keeps one drawing (
   await assert.rejects(openaec.run('file.save', {}), (error: Error) => /the session or the window carries it out/.test(error.message));
   assert.match((plain(await openaec.run('document.preview', {})) as { svg: string }).svg, /^<svg [^>]*width="800" height="1200"/);
   assert.deepEqual(plain(await openaec.run('file.export', { path: 'a.svg' })), { path: '/out/a.svg', format: 'svg' });
-  await assert.rejects(openaec.run('file.export', { path: 'a.png' }), (error: Error) => error.message === 'file.export as png needs the app: there is no renderer here. Export as svg or ifcx.');
+  await assert.rejects(openaec.run('file.export', { path: 'a.png' }), (error: Error) => error.message === 'file.export as png needs the app: there is no renderer here. Export as svg, ifcx or ifcxb.');
   // The file: the same drawing gives the same text, and the app reads it back.
   const text = await openaec.write('ifcx');
   assert.equal(await openaec.write('ifcx'), text);
@@ -372,13 +377,20 @@ test('without a window: the bundle runs in a bare engine and keeps one drawing (
   assert.equal(await openaec.write('ifcx'), text);
   await assert.rejects(openaec.open('{', 'ifcx'));
   assert.equal(await openaec.write('ifcx'), text, 'a file that is not understood leaves the drawing as it was');
-  await assert.rejects(openaec.open(text, 'png'), (error: Error) => error.message === 'Opening .png needs the app; without one this module opens .ifcx.');
-  // .ifcxb is packed with gzip, and this engine has nothing to unpack it.
+  await assert.rejects(openaec.open(text, 'png'), (error: Error) => error.message === 'Opening .png needs the app; without one this module opens .ifcx and .ifcxb.');
+  // .ifcxb is packed with gzip. This engine has no DecompressionStream: fflate unpacks it, and packs it for file.export.
   const packed = await ifcxb(text);
-  await assert.rejects(openaec.open(packed, 'ifcxb'), (error: Error) => error.message === 'Opening .ifcxb needs the app: it cannot unpack it here.');
-  assert.equal(await openaec.write('ifcx'), text, 'and the drawing stays as it was');
-  await assert.rejects(openaec.write('ifcxb'), (error: Error) => /this module writes \.ifcx/.test(error.message));
-  assert.deepEqual(written, ['svg <svg']);
+  await openaec.open(packed, 'ifcxb');
+  assert.equal(await openaec.write('ifcx'), text);
+  assert.equal(await openaec.write('ifcxb'), packed, 'unchanged, an .ifcxb is written as it was opened');
+  assert.deepEqual(plain(await openaec.run('file.export', { path: 'b.ifcxb' })), { path: '/out/b.ifcxb', format: 'ifcxb' });
+  assert.deepEqual(plain(await openaec.run('file.export', { path: 'c.ifcxb' })), { path: '/out/c.ifcxb', format: 'ifcxb' });
+  assert.deepEqual(packedOut[0], packedOut[1], 'the same drawing gives the same bytes');
+  assert.deepEqual([...packedOut[0].subarray(0, 10)], [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3], 'no time in the header');
+  assert.deepEqual(JSON.parse(await textOfIfcx(packedOut[0])), JSON.parse(await openaec.write('ifcx'))); // CBOR keeps the keys in its own order
+  await openaec.run('canvas.background', { color: '#000000' });
+  await assert.rejects(openaec.write('ifcxb'), (error: Error) => /changed since it was opened from the \.ifcxb\. Save it as \.ifcx with path/.test(error.message));
+  assert.deepEqual(written, ['svg <svg', 'ifcxb true', 'ifcxb true']);
 });
 
 test('without a window: an .ifcxb opens as the same drawing as its .ifcx', async () => {
@@ -422,9 +434,331 @@ test('provide: with a renderer the file has its picture, and what needs pixels w
     assert.equal(await runInFront('image.crop', { x: 200, y: 150, width: 200, height: 100 }), null); // through the rectangle
     assert.deepEqual([currentDocument().width, currentDocument().height], [200, 100]);
     assert.deepEqual(await pixel(currentDocument(), 50, 25), [37, 99, 235, 255]);
+    assert.equal(readIfcxText(await write('ifcx')).uri, undefined, 'a step for undo has no picture');
+    await runInFront('canvas.forFile', {});
     const file = readIfcxText(await write('ifcx'));
     assert.match(file.uri ?? '', /^data:image\/png;base64,/);
     assert.deepEqual([file.width, file.height], [200, 100]);
   } finally { provide({ render: undefined }); }
   await assert.rejects(runInFront('image.crop', { x: 0, y: 0, width: 150, height: 80 }), { message: 'image.crop needs the app: there is no renderer here.' });
+});
+
+/** The host of the program without a window, as far as file.export uses it: what was written, in which kind. */
+function filesOfHost() {
+  const global = globalThis as { openaecHost?: unknown }, written: { path: string; kind: string; data: string | Uint8Array; overwrite?: boolean }[] = [];
+  global.openaecHost = {
+    writeText: (path: string, kind: string, data: string, overwrite?: boolean) => { written.push({ path, kind, data, overwrite }); return `/out/${path}`; },
+    writeBytes: (path: string, kind: string, data: Uint8Array, overwrite?: boolean) => { written.push({ path, kind, data, overwrite }); return `/out/${path}`; },
+  };
+  return { written, [Symbol.dispose]: () => { delete global.openaecHost; } };
+}
+/** An encoder as the renderer without a window gives one. */
+const encode = async (doc: PaintDocument, format: 'png' | 'jpeg' | 'webp') =>
+  new Uint8Array(await (await render(doc) as unknown as Canvas).encode(format as 'png'));
+/** A decoder as the renderer without a window gives one: a PNG data URL, within the limits of the app. */
+const decode = async (bytes: Uint8Array) => {
+  const image = await loadImage(Buffer.from(bytes)), canvas = createCanvas(image.width, image.height);
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return { data: canvas.toDataURL('image/png'), width: image.width, height: image.height };
+};
+/** Without these the program without a window is: no Blob, no CompressionStream, no DecompressionStream. */
+async function withoutStreams<T>(work: () => Promise<T>): Promise<T> {
+  const global = globalThis as Record<string, unknown>, kept = { Blob: global.Blob, CompressionStream: global.CompressionStream, DecompressionStream: global.DecompressionStream };
+  try { for (const name of Object.keys(kept)) delete global[name]; return await work(); }
+  finally { Object.assign(global, kept); }
+}
+
+test('without a window: write, open and write again gives the same text, to the byte', async () => {
+  for (const name of ['openaec/everything.ifcx', 'openaec/check/shared.ifcx']) {
+    const file = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), 'utf8');
+    for (const renderer of [undefined, render]) {
+      provide({ render: renderer });
+      try {
+        create();
+        await open(file, 'ifcx');
+        const once = await write('ifcx');
+        create();
+        await open(once, 'ifcx');
+        assert.equal(await write('ifcx'), once, `${name}, ${renderer ? 'with' : 'without'} a renderer`);
+        // The picture of the file comes along while it is still right.
+        assert.equal(readIfcxText(once).uri, renderer && readIfcxText(file).uri);
+      } finally { provide({ render: undefined }); }
+    }
+  }
+});
+
+test('without a window: .ifcxb opens and is packed without CompressionStream; a file that unpacks too far is refused', async () => {
+  create();
+  await runInFront('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 20 }, color: '#dc2626', filled: true }] });
+  const text = await write('ifcx'), packedHere = await ifcxbBytes(text);
+  await withoutStreams(async () => {
+    assert.equal(typeof CompressionStream, 'undefined');
+    const packed = await ifcxbBytes(text);
+    assert.deepEqual(await ifcxbBytes(text), packed, 'the same text gives the same bytes');
+    assert.deepEqual([...packed.subarray(4, 8)], [0, 0, 0, 0], 'no time in the header');
+    // What CompressionStream packed unpacks here, and the other way round.
+    assert.equal(await textOfIfcx(packedHere), await textOfIfcx(packed));
+    create();
+    await open(`data:;base64,${Buffer.from(packedHere).toString('base64')}`, 'ifcxb');
+    assert.equal(await write('ifcx'), text);
+    using files = filesOfHost();
+    assert.deepEqual(await runInFront('file.export', { path: 'C:/uit/a.IFCXB' }), { path: '/out/C:/uit/a.IFCXB', format: 'ifcxb' });
+    assert.equal(files.written[0].kind, 'ifcxb');
+    assert.equal(await textOfIfcx(files.written[0].data as Uint8Array), await textOfIfcx(packed));
+    // A gzip bomb: 130 parts that each unpack to 1 MB of nothing, together more than the 128 MB an IFCX may have.
+    const part = gzipSync(new Uint8Array(1_000_000), { mtime: 0 }), bomb = new Uint8Array(part.length * 130);
+    for (let i = 0; i < 130; i++) bomb.set(part, i * part.length);
+    await assert.rejects(textOfIfcx(bomb), { message: 'IFCX exceeds 128 MB' });
+    await assert.rejects(open(`data:;base64,${Buffer.from(bomb).toString('base64')}`, 'ifcxb'), { message: 'IFCX exceeds 128 MB' });
+    assert.equal(await write('ifcx'), text, 'and the drawing stays as it was');
+  });
+  // In the app nothing changed: CompressionStream packs, and DecompressionStream unpacks what fflate packed.
+  assert.equal(await textOfIfcx(await withoutStreams(() => ifcxbBytes(text))), await textOfIfcx(packedHere));
+});
+
+test('without a window: a file that is no .ifcx is written again as it was, until the drawing changes', async () => {
+  const text = await write('ifcx'), packed = await ifcxb(text);
+  create();
+  await open(packed, 'ifcxb');
+  assert.equal(await write('ifcxb'), packed);
+  const before = await write('ifcx');
+  await runInFront('canvas.background', { color: '#000000' });
+  await assert.rejects(write('ifcxb'), { message: 'The drawing changed since it was opened from the .ifcxb. Save it as .ifcx with path; file.export writes an .ifcxb.' });
+  // Undo: the session opens the text it had. That is the drawing of the file again.
+  await open(before, 'ifcx');
+  assert.equal(await write('ifcxb'), packed);
+  create();
+  await assert.rejects(write('ifcxb'), { message: 'Saving writes an .ifcx: give path a name that ends in .ifcx. file.export writes an .ifcxb.' });
+  await assert.rejects(write('png'), { message: 'A .png keeps no drawing. Save it as .ifcx with path, or write a .png with file.export.' });
+  await assert.rejects(write('csv'), { message: 'A .csv keeps no drawing. Save it as .ifcx with path.' });
+});
+
+test('without a window: an image opens through the decoder of the host, as the app opens one', async () => {
+  const canvas = createCanvas(40, 30), context = canvas.getContext('2d');
+  context.fillStyle = '#2563eb'; context.fillRect(0, 0, 40, 30);
+  const png = `data:;base64,${canvas.toBuffer('image/png').toString('base64')}`, jpeg = `data:;base64,${canvas.toBuffer('image/jpeg').toString('base64')}`;
+  create();
+  await assert.rejects(open(png, 'png'), { message: 'Opening .png needs the app; without one this module opens .ifcx and .ifcxb.' });
+  const given: Uint8Array[] = [];
+  provide({ decode: async bytes => { given.push(bytes); return decode(bytes); } });
+  try {
+    await runInFront('canvas.keepObjects', { keep: false });
+    await open(jpeg, 'jpg');
+    const doc = currentDocument(), [image] = doc.operations;
+    assert.deepEqual(Buffer.from(given[0]), Buffer.from(jpeg.slice(13), 'base64'));
+    assert.deepEqual([doc.name, doc.width, doc.height, doc.background, doc.retainVectors, doc.operations.length], ['Untitled', 40, 30, 'transparent', false, 1]);
+    assert.ok(image.type === 'image' && image.data.startsWith('data:image/png;base64,') && image.sourceSize?.width === 40 && image.id);
+    assert.equal(await write('jpg'), jpeg, 'saved unchanged, it is the same file');
+    await assert.rejects(write('png'), { message: 'A .png keeps no drawing. Save it as .ifcx with path, or write a .png with file.export.' });
+    await runInFront('canvas.background', { color: '#ffffff' });
+    await assert.rejects(write('jpg'), { message: 'The drawing changed since it was opened from the .jpg, and a .jpg keeps no drawing. Save it as .ifcx with path, or write a .jpg with file.export.' });
+    // An image that is text, such as SVG, goes to the decoder as its bytes.
+    await assert.rejects(open('<svg/>', 'svg'));
+    assert.equal(new TextDecoder().decode(given[1]), '<svg/>');
+  } finally { provide({ decode: undefined }); }
+});
+
+test('without a window: file.export writes PNG, JPEG and WebP through the encoder of the host', async () => {
+  using files = filesOfHost();
+  create();
+  await runInFront('canvas.new', { width: 20, height: 10, background: '#dc2626' });
+  await assert.rejects(runInFront('file.export', { path: 'C:/uit/a.png' }), { message: 'file.export as png needs the app: there is no renderer here. Export as svg, ifcx or ifcxb.' });
+  provide({ render, encode });
+  try {
+    assert.deepEqual(await runInFront('file.export', { path: 'C:/uit/a.png' }), { path: '/out/C:/uit/a.png', format: 'png' });
+    await runInFront('file.export', { path: 'C:/uit/b.JPG', overwrite: true });
+    await runInFront('file.export', { path: 'C:/uit/c', format: 'webp' });
+    await runInFront('file.export', { path: 'C:/uit/d', format: 'jpeg' });
+    assert.deepEqual(files.written.map(({ path, kind, overwrite }) => [path, kind, overwrite]),
+      [['C:/uit/a.png', 'png', false], ['C:/uit/b.JPG', 'jpg', true], ['C:/uit/c', 'webp', false], ['C:/uit/d', 'jpg', false]]);
+    const [png, jpg, webp] = files.written.map(file => Buffer.from(file.data as Uint8Array));
+    assert.deepEqual([png.subarray(1, 4).toString(), jpg[0], webp.subarray(8, 12).toString()], ['PNG', 0xff, 'WEBP']);
+    const image = await loadImage(png), canvas = createCanvas(20, 10);
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    assert.deepEqual(Array.from(canvas.getContext('2d').getImageData(5, 5, 1, 1).data), [220, 38, 38, 255]);
+    // A PNG to look at, with the renderer and encoder of the host: no longer something only the app can do.
+    const preview = await runInFront('document.preview', { format: 'png', size: 64 }) as { image: string; width: number; height: number };
+    assert.match(preview.image, /^data:image\/png;base64,/);
+    assert.deepEqual([preview.width, preview.height], [20, 10]);
+  } finally { provide({ render: undefined, encode: undefined }); }
+});
+
+test('canvas.new: file.new with its sizes, for the session alone', async () => {
+  assert.ok(!commands.some(command => command.id === 'canvas.new'));
+  assert.ok(!moduleCommands.has('canvas.new'));
+  assert.throws(() => checkParams('canvas.new', {}), /^Error: Unknown command canvas\.new\. There are: /);
+  await assert.rejects(apply('canvas.new', {}, newDocument(), {}), /Unknown command canvas\.new/);
+  const app = (params: { name?: string; width?: number; height?: number; background?: string }) => // App.tsx, file.new
+    ({ ...newDocument(params.width, params.height, params.name), background: params.background ?? '#ffffff' });
+  const without = ({ id: _, operations, ...doc }: PaintDocument) => ({ ...doc, operations });
+  for (const params of [{}, { name: 'Plan', width: 300, height: 200, background: 'transparent' }, { width: 4096, height: 2048 }]) {
+    await runInFront('canvas.new', { ...params, discard: true });
+    assert.deepEqual(without(currentDocument()), without(app(params)));
+    assert.ok(currentDocument().id);
+  }
+  const before = currentDocument();
+  for (const [params, message] of [
+    [{ width: 5000 }, 'file.new: width is at most 4096.'],
+    [{ width: 4096, height: 4096 }, 'file.new: width × height is at most 8 megapixels (8,388,608 px).'],
+    [{ background: 'red' }, 'file.new: background is #RRGGBB or transparent.'],
+    [{ size: 3 }, 'file.new: size is not a parameter. It takes: name, width, height, background, discard.'],
+  ] as const) await assert.rejects(runInFront('canvas.new', params), { message });
+  assert.equal(currentDocument(), before, 'a refusal changes nothing');
+});
+
+test('only a write for a file renders the picture of the whole, once per drawing; a step for undo has the one of the file', async () => {
+  let renders = 0;
+  provide({ render: async doc => { renders++; return render(doc); } });
+  try {
+    const counted = async (forFile: boolean) => {
+      if (forFile) await runInFront('canvas.forFile', {});
+      renders = 0;
+      const text = await write('ifcx');
+      return { text, renders, picture: readIfcxText(text).uri !== undefined };
+    };
+    create();
+    await runInFront('draw.shapes', { shapes: [{ kind: 'rectangle', from: { x: 4, y: 4 }, to: { x: 30, y: 20 }, color: '#dc2626', filled: true }] });
+    const step = await counted(false);
+    assert.deepEqual([step.renders, step.picture], [0, false], 'a step for undo renders nothing');
+    const saved = await counted(true);
+    assert.deepEqual([saved.renders, saved.picture], [1, true]);
+    assert.deepEqual(await counted(true), { ...saved, renders: 0 }, 'saving again renders nothing');
+    assert.deepEqual(await counted(false), step, 'and the step stays the same text: the session sees nothing changed');
+    // A file with a picture: that one is the picture of its drawing, as the app takes it (project.ts).
+    const file = (await projectText(withIds(await drawing()), null, render, async () => { throw new Error('nothing to merge'); })).text;
+    await open(file, 'ifcx');
+    const opened = await counted(false);
+    assert.deepEqual([opened.text, opened.renders], [file, 0], 'the base and the step of an opened file: as it was, nothing rendered');
+    assert.deepEqual(await counted(true), opened, 'saved unchanged: the same text, so not one byte of the file changes');
+    await runInFront('canvas.background', { color: '#000000' });
+    assert.deepEqual([(await counted(false)).picture, (await counted(true)).renders], [false, 1], 'changed: the picture of the file is not right any more');
+    await open(opened.text, 'ifcx'); // undo, as the session does it: the text it kept
+    assert.deepEqual(await counted(false), opened);
+    // Only a few are kept: memory stays small.
+    for (const color of ['#000001', '#000002', '#000003', '#000004']) { await runInFront('canvas.background', { color }); await counted(true); }
+    await open(step.text, 'ifcx');
+    assert.equal((await counted(true)).renders, 1, 'made again');
+    // A write for a file flags only the next write.
+    assert.deepEqual([(await counted(false)).picture, (await counted(false)).renders], [false, 0]);
+  } finally { provide({ render: undefined }); }
+});
+
+test('canvas.opening: an image that is opened is named after its file; it counts for the next open only', async () => {
+  const canvas = createCanvas(4, 3), png = `data:;base64,${canvas.toBuffer('image/png').toString('base64')}`;
+  provide({ decode });
+  try {
+    create();
+    await runInFront('canvas.opening', { name: 'Gevel noord' });
+    await open(png, 'png');
+    assert.equal(currentDocument().name, 'Gevel noord');
+    await open(png, 'png');
+    assert.equal(currentDocument().name, 'Untitled');
+    // An .ifcx keeps the name of its drawing, and uses up the name all the same.
+    const text = await write('ifcx');
+    await runInFront('canvas.opening', { name: 'Anders' });
+    await open(text, 'ifcx');
+    assert.equal(currentDocument().name, 'Untitled');
+    await open(png, 'png');
+    assert.equal(currentDocument().name, 'Untitled');
+    assert.ok(!commands.some(command => command.id === 'canvas.opening' || command.id === 'canvas.forFile'));
+  } finally { provide({ decode: undefined }); }
+});
+
+test('told: what paint-cli said for the next write counts again when module.ts tries once more', async () => {
+  provide({ render });
+  try {
+    create();
+    await runInFront('canvas.forFile', {});
+    const again = told();
+    assert.notEqual(readIfcxText(await write('ifcx')).uri, undefined); // the first try, which used it up
+    again();
+    assert.notEqual(readIfcxText(await write('ifcx')).uri, undefined);
+    assert.equal(readIfcxText(await write('ifcx')).uri, undefined);
+  } finally { provide({ render: undefined }); }
+});
+
+test('the picture in a file stays with the drawing that was opened from it: a new drawing that looks the same gets its own', async () => {
+  provide({ render });
+  try {
+    // An empty white drawing of 1200 × 800 whose file has a red picture: an old one, as files can have.
+    const red = async (doc: PaintDocument) => { const canvas = createCanvas(doc.width, doc.height), paint = canvas.getContext('2d'); paint.fillStyle = '#ff0000'; paint.fillRect(0, 0, doc.width, doc.height); return canvas as unknown as RenderedCanvas; };
+    const fileOf = async (doc: PaintDocument) => (await projectText(doc, null, red, async () => { throw new Error('nothing to merge'); })).text;
+    const corner = async (uri: string | undefined) => { const canvas = createCanvas(1, 1); canvas.getContext('2d').drawImage(await loadImage(Buffer.from(uri!.split(',')[1], 'base64')), 0, 0); return [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data]; };
+    // The second has no id of its own and is named as a new drawing is: without its picture it is the text of a new drawing.
+    for (const file of [await fileOf(withIds(newDocument())), await fileOf(newDocument())]) {
+      const stored = readIfcxText(file).uri;
+      for (const make of [() => runInFront('canvas.new', { name: 'Nieuw' }), () => runInFront('canvas.new', {}), async () => { create(); }]) {
+        await open(file, 'ifcx');
+        const step = await write('ifcx');
+        assert.equal(readIfcxText(step).uri, stored, 'the drawing of the file keeps the picture of the file');
+        await make();
+        assert.equal(readIfcxText(await write('ifcx')).uri, undefined, 'a step of the new drawing has no picture');
+        await runInFront('canvas.forFile', {});
+        const own = readIfcxText(await write('ifcx')).uri;
+        assert.notEqual(own, stored);
+        assert.deepEqual(await corner(own), [255, 255, 255, 255], 'the new drawing gets a picture of its own: white');
+        // Undo, or the tab of the file again: the session opens the text it kept, with the picture in it.
+        await open(step, 'ifcx');
+        assert.equal(await write('ifcx'), step);
+      }
+    }
+  } finally { provide({ render: undefined }); }
+});
+
+test('base64 without fromBase64 of the engine, as in an older WebKitGTK: cut into lines it is read as atob reads it', async () => {
+  const { fromBase64, bytesOfDataUrl } = await import('../shared/base64.js');
+  const own = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+  const bytes = new Uint8Array(200).map((_, i) => i * 37 % 256), plain = Buffer.from(bytes).toString('base64');
+  const atobBytes = (text: string) => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  try {
+    delete (Uint8Array as { fromBase64?: unknown }).fromBase64;
+    for (const text of [plain, plain.replace(/.{76}/g, '$&\r\n'), plain.replace(/.{64}/g, '$&\n') + '\n', ` ${plain.slice(0, 10)}\t${plain.slice(10, 30)}\f${plain.slice(30)} `]) {
+      assert.deepEqual(fromBase64(text), atobBytes(text));
+      assert.deepEqual(fromBase64(text), bytes);
+    }
+    assert.deepEqual(bytesOfDataUrl(`data:image/png;base64,${plain.replace(/.{76}/g, '$&\n')}`), bytes);
+    for (const wrong of ['ab*c', 'a', 'abc\u00a0d']) { assert.throws(() => atob(wrong)); assert.throws(() => fromBase64(wrong), /not base64/); }
+  } finally { if (own) Object.defineProperty(Uint8Array, 'fromBase64', own); }
+});
+
+test('without DecompressionStream: each part of an .ifcxb is checked by its CRC-32 and length, as a browser does', async () => {
+  const text = JSON.stringify({ header: { id: 'x', ifcxVersion: 'ifcx_alpha' }, imports: [], schemas: {}, data: [{ path: 'a', attributes: { note: 'Größe ≥ 3 '.repeat(4000) } }] });
+  const whole = gzipSync(new TextEncoder().encode(text), { mtime: 0 });
+  // In two parts, as gzip can write a file: the text of the two together.
+  const bytes = new TextEncoder().encode(text), half = 17_001;
+  const parts = [gzipSync(bytes.subarray(0, half), { mtime: 0 }), gzipSync(bytes.subarray(half), { mtime: 0 })], two = new Uint8Array(parts[0].length + parts[1].length);
+  two.set(parts[0]); two.set(parts[1], parts[0].length);
+  const wrong = (at: number) => { const copy = whole.slice(); copy[at] ^= 1; return copy; };
+  const firstWrong = two.slice(); firstWrong[parts[0].length - 6] ^= 1; // the CRC-32 of the first part
+  const files = { whole, two, 'cut in the length': whole.subarray(0, whole.length - 2), 'cut in the CRC-32': whole.subarray(0, whole.length - 6), 'without its end': whole.subarray(0, whole.length - 8),
+    'a wrong CRC-32': wrong(whole.length - 8), 'a wrong length': wrong(whole.length - 1), 'the first part wrong': firstWrong, 'more after the end': Uint8Array.from([...whole, 0]) };
+  await withoutStreams(async () => {
+    for (const [what, file] of Object.entries(files)) {
+      if (what === 'whole' || what === 'two') assert.equal(await textOfIfcx(file), text, what);
+      else await assert.rejects(textOfIfcx(file), { message: 'This .ifcxb is damaged or cut off.' }, what);
+    }
+  });
+  // DecompressionStream of Node, as a browser has it, refuses them too.
+  for (const [what, file] of Object.entries(files)) if (what !== 'whole' && what !== 'two') await assert.rejects(textOfIfcx(file), Error, what);
+});
+
+test('without a window: the files kept to write them again are some 100 MB at most together, the newest always', async () => {
+  const tiny = createCanvas(2, 2).toDataURL('image/png');
+  provide({ decode: async () => ({ data: tiny, width: 2, height: 2 }) });
+  try {
+    const file = (fill: number, size: number) => `data:;base64,${Buffer.alloc(size, fill).toString('base64')}`;
+    const steps: string[] = [], files = [1, 2, 3, 4].map(fill => file(fill, 1000));
+    for (const one of files) { await open(one, 'png'); steps.push(await write('ifcx')); }
+    for (const [i, step] of steps.entries()) { await open(step, 'ifcx'); assert.equal(await write('png'), files[i], 'four small ones are kept'); }
+    // Two photos of 40 MB are more than 100 million characters of base64: only the last one stays.
+    const [first, second] = [file(5, 40_000_000), file(6, 40_000_000)];
+    await open(first, 'png'); const firstStep = await write('ifcx');
+    assert.equal(await write('png'), first);
+    await open(second, 'png');
+    assert.equal(await write('png'), second);
+    await open(firstStep, 'ifcx');
+    await assert.rejects(write('png'));
+    await open(steps[3], 'ifcx');
+    await assert.rejects(write('png'));
+  } finally { provide({ decode: undefined }); }
 });
