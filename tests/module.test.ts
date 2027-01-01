@@ -139,7 +139,8 @@ test('commands.json: files have a format, except where the session asks, and wha
 test('commands.json: only commands about the screen itself need the open app', () => {
   for (const command of commands) {
     const group = command.id.split('.')[0];
-    if (command.needsApp) assert.match(group, /^(view|app|tool|selection)$/, `${command.id} needs the app`);
+    // file.reopen too: only the window keeps the tabs that were closed.
+    if (command.needsApp && command.id !== 'file.reopen') assert.match(group, /^(view|app|tool|selection)$/, `${command.id} needs the app`);
     if (/^(view|tool|selection)$/.test(group) || (group === 'app' && command.id !== 'app.folders')) assert.equal(command.needsApp, true, `${command.id} is about the window`);
   }
   for (const id of moduleCommands) {

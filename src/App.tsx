@@ -682,7 +682,7 @@ export default function App() {
       onCommand('view.grid', to('view.grid')), onCommand('view.inspector', to('view.inspector')), onCommand('view.focus', to('view.focus')), onCommand('view.ribbon', to('view.ribbon')),
       onCommand('app.theme', to('app.theme')), onCommand('app.language', to('app.language')),
       onCommand('tool.select', to('tool.select')), onCommand('tool.style', to('tool.style')), onCommand('tool.smaller', to('tool.smaller')), onCommand('tool.larger', to('tool.larger')),
-      onCommand('selection.all', to('selection.all')), onCommand('selection.delete', to('selection.delete')), onCommand('selection.applyStyle', to('selection.applyStyle')),
+      onCommand('selection.all', to('selection.all')), onCommand('selection.delete', to('selection.delete')), onCommand('selection.applyStyle', to('selection.applyStyle')), onCommand('selection.object', to('selection.object')), onCommand('file.reopen', to('file.reopen')),
     ];
     return () => ends.forEach(end => end());
   }, []);
@@ -945,17 +945,20 @@ export default function App() {
   /** What always stays in sight of an object: enough to pick it up again, at any zoom. */
   const grip=()=>24*100/zoom;
   /** Selects an object from the list; one that is out of sight comes back onto the canvas. */
-  function selectFromList(index:number){
-    if(live.current.busy)return;
+  /** selection.object: the object of the history list, with the select tool. False when it cannot be selected (an eraser stroke). */
+  function selectFromList(index:number,quiet=false){
+    if(live.current.busy)return true;
     void applyText();
     const {doc}=live.current,op=doc.operations[index];
     const owner=op.type==='fill'&&op.on?doc.operations.findIndex(item=>item.type!=='fill'&&item.id===op.on):-1,target=owner>=0?owner:index,box=boundsFor(doc.operations[target]);
+    if(!box&&quiet)return false;
     setTool('select');setSelection(box?target:null);setTextBox(null);
-    if(!box)notify(t('notSelectable'));
+    if(!box){notify(t('notSelectable'));return false;}
     const back=box&&moveBack(box,doc,grip());
     if(!back)return;
     const along=new Set(withFills(doc.operations,target));
     commit({...doc,operations:doc.operations.map((item,i)=>along.has(i)?transformedOperation(item,[1,0,0,1,back.x,back.y],doc):item)});notify(t('broughtBack'));
+    return true;
   }
   function boundsFor(op:Operation){return visibleBounds(op.type==='image'?{...op,sourceSize:op.sourceSize||{width:doc.width,height:doc.height}}:op);}
   function allBounds(document:PaintDocument):Bounds {
@@ -1145,13 +1148,16 @@ export default function App() {
     if (live.current.tabId === id) showTab(rest, rest[Math.min(index, rest.length - 1)].id);
     else { live.current = { ...live.current, tabs: rest }; setTabs(rest); } // nothing changes for the drawing in front
     // A browser does not tell whether a download arrived, and anyone can close the wrong one.
-    if (gone.doc.operations.length) notify(`${t('tabClosed')} ${gone.docsFile?.file.name ?? titleOf(gone)}`, { label: t('reopen'), run: () => reopenTab(gone, index) });
+    if (gone.doc.operations.length) { lastClosed.current = { tab: gone, index }; notify(`${t('tabClosed')} ${gone.docsFile?.file.name ?? titleOf(gone)}`, { label: t('reopen'), run: () => void command('file.reopen') }); }
     // The button that had the focus is gone.
     setTimeout(() => { if (document.activeElement === document.body) frontTab.current?.querySelector<HTMLElement>('.tab-select')?.focus({ preventScroll: true }); });
   }
+  /** The tab that was closed last, for file.reopen: only in memory, until it is opened again. */
+  const lastClosed = useRef<{ tab: Tab; index: number } | null>(null);
   function reopenTab(tab: Tab, index: number) {
     const list = allTabs();
     if (live.current.busy || list.length >= maxTabs) { notify(t(live.current.busy ? 'processing' : 'tooManyTabs')); return; }
+    if (lastClosed.current?.tab === tab) lastClosed.current = null; // once: a second time would give it twice
     void applyText(); draft.current.closed.delete(tab.id);
     showTab([...allTabs().slice(0, index), tab, ...allTabs().slice(index)], tab.id);
   }
@@ -1235,6 +1241,13 @@ export default function App() {
       }
       return closeTab(id, { detail: 1 }, params.discard === true);
     },
+    // A drawing the person closed is theirs: an assistant does not bring it back.
+    'file.reopen': (_, by) => {
+      if (by === 'assistant') throw new Error('Only the person can open a closed drawing again.');
+      const last = lastClosed.current;
+      if (!last) throw new Error(t('nothingClosed'));
+      reopenTab(last.tab, last.index);
+    },
     // An assistant takes back or does again only its own steps; the person all of them.
     'edit.undo': (_, by) => {
       if (by === 'assistant') {
@@ -1296,6 +1309,12 @@ export default function App() {
     },
     'selection.delete': () => removeSelected(),
     'selection.applyStyle': () => applyStyle(),
+    'selection.object': ({ index }, by) => {
+      const i = index as number, count = live.current.doc.operations.length;
+      if (i >= count) throw new Error(`There is no object ${i}; the drawing has ${count}, from 0 at the bottom (object.list).`);
+      if (by === 'person') { selectFromList(i); return; }
+      if (!asAgent(() => selectFromList(i, true))) throw new Error(`Object ${i} cannot be selected: an eraser stroke has no place of its own.`);
+    },
   };
   // AI assistants in the desktop app (paintAgent.ts). What they do is shown: the AI button lights up, and the command shows a
   // moment longer above it.
@@ -1441,7 +1460,7 @@ export default function App() {
       </main>
       {inspectorOpen&&<aside className="inspector"><div className="panel-heading">{t('properties')}<span>01</span></div>
         <section className="inspector-section"><h3>{t('canvas')}</h3><div className="dimension-pair"><div><small>{t('width')}</small><strong>{doc.width} <em>px</em></strong></div><span>×</span><div><small>{t('height')}</small><strong>{doc.height} <em>px</em></strong></div></div></section>
-        <div className="panel-heading history-heading"><span><Clock3 size={14}/>{t('history')}</span><b>{doc.operations.length}</b></div><div className="history-list">{!doc.operations.length ? <div className="empty-history"><Paintbrush size={26}/><strong>{t('noHistory')}</strong><p>{t('historyHint')}</p></div> : [...doc.operations].reverse().slice(0, 200).map((op, i) => <button type="button" className={`history-item ${i === 0 ? 'latest' : ''} ${selection === doc.operations.length - 1 - i && tool === 'select' ? 'picked' : ''}`} key={`${doc.operations.length - i}-${op.type}`} title={t('selectObject')} onClick={() => selectFromList(doc.operations.length - 1 - i)}><span className="history-number">{String(doc.operations.length - i).padStart(2, '0')}</span><span>{op.type === 'image' ? t('image') : t(op.type)}</span>{i === 0 && <Check size={13}/>}</button>)}</div>
+        <div className="panel-heading history-heading"><span><Clock3 size={14}/>{t('history')}</span><b>{doc.operations.length}</b></div><div className="history-list">{!doc.operations.length ? <div className="empty-history"><Paintbrush size={26}/><strong>{t('noHistory')}</strong><p>{t('historyHint')}</p></div> : [...doc.operations].reverse().slice(0, 200).map((op, i) => <button type="button" className={`history-item ${i === 0 ? 'latest' : ''} ${selection === doc.operations.length - 1 - i && tool === 'select' ? 'picked' : ''}`} key={`${doc.operations.length - i}-${op.type}`} title={t('selectObject')} onClick={() => void command('selection.object', { index: doc.operations.length - 1 - i })}><span className="history-number">{String(doc.operations.length - i).padStart(2, '0')}</span><span>{op.type === 'image' ? t('image') : t(op.type)}</span>{i === 0 && <Check size={13}/>}</button>)}</div>
         <footer className="inspector-footer"><img src={publicAsset('brand/openaec-symbol-transparent.svg')} alt=""/><span>Own your tools.<small>OpenAEC Foundation</small></span></footer>
       </aside>}
     </div>
