@@ -26,15 +26,8 @@ src/components/TitleBar.tsx: () => void windowAction('close') # the window
 
 # App.tsx
 src/App.tsx: e => void pickFile(e.target.files?.[0]) # the file picked in Paint's own open window: file.open without a path opens that window
-src/App.tsx: ()=>void exportPng() # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
-src/App.tsx: ()=>void exportAs('jpeg') # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
-src/App.tsx: ()=>void exportAs('webp') # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
-src/App.tsx: ()=>void exportAs('svg') # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
-src/App.tsx: ()=>void exportAs('ifcx') # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
-src/App.tsx: ()=>void exportAs('ifcxb') # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
 src/App.tsx: event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); } # closes the File panel once one of its buttons is used
 src/App.tsx: ()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);} # not yet: opening only projects needs file.open with a kind
-src/App.tsx: () => { void exportPng(); setFileOpen(false); } # not yet: Paint's own export (save window, download, Docs) does not go through file.export yet
 src/App.tsx: ()=>void showFormats() # shows which formats Paint opens
 src/App.tsx: e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void applyText();}} # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)
 src/App.tsx: () => void applyText() # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)

@@ -579,15 +579,11 @@ export default function App() {
     } catch (error) { throw new Error(`docs_weigert: ${hostErrorMessage(error)}`); }
     finally { setBusy(false); }
   };
-  const exportAs = useCallback(async (format: DocsFormat | 'ifcxb') => {
+  /** The person's export: file.export with only a name, so that the window asks where (context, write). */
+  const exportAs = async (format: DocsFormat | 'ifcxb') => {
     if (live.current.busy || twice(format)) return;
-    const extension = format === 'jpeg' ? 'jpg' : format;
-    try {
-      const { base, opened } = await prepare(), content = await encode(format, base, opened); setBusy(false);
-      if (await saveFile(`${base.name}.${extension}`, content, extension) && format === 'png') notify(t('exportDone'));
-    } catch (error) { fail(error); }
-    finally { setBusy(false); }
-  }, [encode, prepare, twice, fail, notify, t]);
+    await command('file.export', { path: `${fileName(live.current.doc.name)}.${format === 'jpeg' ? 'jpg' : format}`, format });
+  };
   const exportPng = () => exportAs('png');
   /** What the session says, in the language of the app. */
   const tell = useCallback((message: string, wrong: boolean, about?: About) => {
@@ -611,8 +607,10 @@ export default function App() {
     }).finally(() => { if (marks) setBusy(false); });
   }, [fail, startBusy, tell]);
   /**
-   * What a command of the module needs from the window: the renderer, the tool, a small picture (document.preview) and a file
-   * to write. Only an assistant gets to file.export through the session: the person's own export has its save window.
+   * What a command of the module needs from the window: the renderer, the tool, a small picture (document.preview), the logo
+   * of the house style and a file to write. An assistant writes only where the person let it (assistantWrite). For the person
+   * a name alone is asked for as ever: the save window of the desktop app, a download in the browser; a whole path, which the
+   * save window of the session gave, is written there.
    */
   const context = (person = false): Context => ({
     render: renderDocument, capture: captureDrawing,
@@ -627,7 +625,12 @@ export default function App() {
     async write({ path, format, overwrite, doc }) {
       const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase(), kind = extension && (extension === format || (format === 'jpeg' && extension === 'jpg')) ? extension : format === 'jpeg' ? 'jpg' : format;
       const file = await encode(format, doc, live.current.opened);
-      return assistantWrite(path, kind, new Uint8Array(await file.arrayBuffer()), overwrite);
+      if (!person) return assistantWrite(path, kind, new Uint8Array(await file.arrayBuffer()), overwrite);
+      setBusy(false);
+      if (isDesktop() && /[/\\]/.test(path)) await (await import('@tauri-apps/plugin-fs')).writeFile(path, new Uint8Array(await file.arrayBuffer()));
+      else if (!await saveFile(baseName(path), file, kind)) throw new NotNow();
+      if (format === 'png') notify(t('exportDone'));
+      return path;
     },
   });
   /** Waits until an assistant may go on: not while Paint is at work, a fill is coming, the person draws or drags, or the drafts
@@ -649,6 +652,8 @@ export default function App() {
     name: () => live.current.doc.name,
     async run(id, params) {
       const byAssistant = agentRun.current === id; agentRun.current = null;
+      // The person's export, as before: with the text being typed and the fills that are coming, and busy while it is made.
+      if (id === 'file.export' && !byAssistant) try { return (await apply(id, params, (await prepare()).base, context(true))).value ?? null; } finally { setBusy(false); }
       if (!changesDrawing(id)) return (await apply(id, params, live.current.doc, context(!byAssistant))).value ?? null;
       // As before: the background and Clear go in at once; the rest after the text being typed and the fills that are coming.
       const direct = atOnce.has(id);
