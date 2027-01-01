@@ -2,8 +2,6 @@
 // openaec-huisstijl: a folder with brand.yaml, or a trade name of a SuperCloud environment fetched with the OpenAEC account
 // (account.ts), the same choice for every OpenAEC tool on this computer. Without one, and in the browser or the SuperCloud
 // workplace, everything stays in the OpenAEC style, and nothing is asked of a server.
-import { operationSchema, type Operation } from '../shared/document';
-import { newId } from './openaec-kit/ids';
 import { isPlatformBuild } from './supercloud/platform';
 import type { Label } from './labels';
 
@@ -82,33 +80,8 @@ export function houseStyleOf(installed: Installed | null, logo: string | null): 
   };
 }
 
-/** The logo as an image object in the drawing: its own shape, about a fifth of the width, bottom right inside the canvas. */
-export function logoOperation(png: { data: string; width: number; height: number }, doc: { width: number; height: number }, o: { fraction?: number; margin?: number } = {}): Operation {
-  const { fraction = 0.18, margin = 0.03 } = o;
-  const width = Math.max(1, doc.width), height = Math.max(1, doc.height);
-  let pw = Math.max(1, png.width), ph = Math.max(1, png.height);
-  // An image object is at most 4096 pixels; a larger logo keeps its shape at that size.
-  const fit = Math.min(1, 4096 / pw, 4096 / ph);
-  pw = Math.max(1, Math.round(pw * fit)); ph = Math.max(1, Math.round(ph * fit));
-  let gap = margin * Math.min(width, height);
-  if (width - 2 * gap <= 0 || height - 2 * gap <= 0) gap = 0;
-  const scale = Math.min(fraction * width / pw, (width - 2 * gap) / pw, (height - 2 * gap) / ph);
-  const x = width - gap - pw * scale, y = height - gap - ph * scale;
-  return operationSchema.parse({ type: 'image', id: newId(), data: png.data, sourceSize: { width: pw, height: ph }, transform: [scale, 0, 0, scale, x, y] });
-}
-
-/** How much of the logo is left in a watermark: the drawing below it stays readable. */
-export const WATERMARK_OPACITY = 0.18;
-/**
- * The logo as a watermark: one image object like any other, large and in the middle. An image object has no opacity of its
- * own, so the PNG comes in already see-through (rasteriseLogo).
- */
-export function watermarkOperation(png: { data: string; width: number; height: number }, doc: { width: number; height: number }, fraction = 0.6): Operation {
-  const width = Math.max(1, doc.width), height = Math.max(1, doc.height);
-  const fit = Math.min(1, 4096 / png.width, 4096 / png.height), pw = Math.max(1, Math.round(png.width * fit)), ph = Math.max(1, Math.round(png.height * fit));
-  const scale = Math.min(fraction * width / pw, fraction * height / ph);
-  return operationSchema.parse({ type: 'image', id: newId(), data: png.data, sourceSize: { width: pw, height: ph }, transform: [scale, 0, 0, scale, (width - pw * scale) / 2, (height - ph * scale) / 2] });
-}
+// Where the logo goes in the drawing: src/module/logo.ts, so that the command image.logo has it without a window.
+export { logoOperation, watermarkOperation, WATERMARK_OPACITY } from './module/logo';
 
 const units: Record<string, number> = { '': 1, px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 };
 const svgLength = (value: string | undefined) => {

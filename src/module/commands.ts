@@ -9,6 +9,7 @@ import { operationBounds, transformedOperation, withFills } from '../../shared/g
 import { documentSvg } from '../../shared/svg.js';
 import { filterDocument, fixFills, flatten, recolorFill, transformDocument, type Render, type TransformAction } from '../documentCommands.js';
 import { openProject } from '../project.js';
+import { logoOperation, watermarkOperation } from './logo.js';
 import list from './commands.json' with { type: 'json' };
 
 export type Params = Record<string, unknown>;
@@ -27,6 +28,9 @@ export interface Context {
   write?(request: { path: string; format: ExportFormat; overwrite: boolean; doc: PaintDocument }): Promise<string>;
   /** The drawing as an image file at its own size. Without a window, file.export needs it for PNG, JPEG and WebP. */
   encode?(doc: PaintDocument, format: 'png' | 'jpeg' | 'webp'): Promise<Uint8Array>;
+  /** The logo of the house style as a PNG, see-through for a watermark; null when the house style has none. Only the window has
+   * the house style (src/huisstijl.ts): without it image.logo says so. */
+  logo?(watermark: boolean): Promise<{ data: string; width: number; height: number } | null>;
   /** An image file as a PNG data URL, already within the limits of the app (src/images.ts). Without a window, opening an image needs it. */
   decode?(bytes: Uint8Array): Promise<{ data: string; width: number; height: number }>;
 }
@@ -272,6 +276,14 @@ const handlers: Record<string, Handler> = {
     const corrections = { brightness: (brightness as number | undefined) ?? 0, contrast: (contrast as number | undefined) ?? 0, saturation: (saturation as number | undefined) ?? 100 };
     return changed('image.filter', await filterDocument(doc, kind as 'grayscale' | 'invert' | 'sepia' | 'adjust', ctx.render, corrections));
   },
+  'image.logo': async ({ watermark }, doc, ctx) => {
+    if (!ctx.logo) throw new Error('image.logo: the house style cannot be read here, without a window. Give it in the open app.');
+    const png = await ctx.logo(watermark === true);
+    if (!png) throw new Error('image.logo: the house style has no logo. The person chooses a house style with a logo in the app (House style).');
+    if (doc.operations.length >= MAX_OBJECTS) throw new Error(`image.logo: a drawing holds at most ${MAX_OBJECTS} objects.`);
+    const op = (watermark === true ? watermarkOperation : logoOperation)(png, doc);
+    return changed('image.logo', await flatten({ ...doc, operations: [...doc.operations, op] }, ctx.render));
+  },
   'canvas.background': ({ color }, doc) => changed('canvas.background', { ...doc, background: color as string }),
   'canvas.clear': (_, doc) => changed('canvas.clear', { ...doc, operations: [] }),
   'canvas.keepObjects': async ({ keep }, doc, ctx) =>
@@ -285,6 +297,12 @@ const handlers: Record<string, Handler> = {
     return { value: { path: await ctx.write({ path: file, format: kind, overwrite: overwrite === true, doc }), format: kind } };
   },
 };
+
+/** file.open with a kind: why this path is not of that kind, or null. The window and paint-cli (headless.rs) say the same. */
+export function notOfKind(path: string, kind: unknown): string | null {
+  if (kind !== 'project' || /\.ifcxb?$/i.test(path)) return null;
+  return `file.open: kind is project, so path has to end in .ifcx or .ifcxb.`;
+}
 
 /** The commands this module carries out. The others are for the session (file.*, edit.*, document.select) or the window. */
 export const moduleCommands: ReadonlySet<string> = new Set(Object.keys(handlers));
