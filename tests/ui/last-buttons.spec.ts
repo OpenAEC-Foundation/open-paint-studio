@@ -21,6 +21,8 @@ const style = { dir: folder, summary: { origin: 'map', host: '', tradeName: 'Voo
 type Call = { command: string; args: Record<string, unknown> };
 type Mock = {
   calls: Call[]; handlers: Record<string, number>; style: unknown; logo: string; written: string[];
+  /** What was written: as text, and its first bytes in hex. */
+  contents: { text: string; start: string }[];
   /** The save window and the reading of a file wait until the test answers them. */
   answerSave?: (path: string | null) => void; answerRead?: (base64: string) => void;
 };
@@ -36,7 +38,12 @@ async function desktop(page: Page, withStyle = true) {
         mock.calls.push({ command, args });
         switch (command) {
           case 'plugin:dialog|save': return new Promise(resolve => { mock.answerSave = path => { mock.answerSave = undefined; resolve(path); }; });
-          case 'plugin:fs|write_file': mock.written.push(decodeURIComponent(options!.headers!.path)); return null;
+          case 'plugin:fs|write_file': {
+            const bytes = args as unknown as Uint8Array;
+            mock.written.push(decodeURIComponent(options!.headers!.path));
+            mock.contents.push({ text: new TextDecoder().decode(bytes), start: Array.from(bytes.slice(0, 3), byte => byte.toString(16).padStart(2, '0')).join('') });
+            return null;
+          }
           case 'host_read': return new Promise(resolve => { mock.answerRead = base64 => { mock.answerRead = undefined; resolve(base64); }; });
           case 'plugin:event|listen': mock.handlers[args.event as string] = args.handler as number; return next++;
           case 'agent_info': return { settings: { allow: true, whenAppClosed: 'launch', readFolder: '', writeFolder: '' }, launcher: false, connect: 'paint-cli connect', json: '{"mcpServers": {}}' };
@@ -45,7 +52,7 @@ async function desktop(page: Page, withStyle = true) {
           default: return null;
         }
       } } });
-  }, { calls: [], handlers: {}, style: withStyle ? style : null, logo, written: [] });
+  }, { calls: [], handlers: {}, style: withStyle ? style : null, logo, written: [], contents: [] });
   await page.goto('/'); await saved(page);
   await expect.poll(() => page.evaluate(() => (window as unknown as { agentMock: Mock }).agentMock.calls.some(call => call.command === 'agent_start'))).toBe(true);
 }
@@ -72,6 +79,8 @@ async function line(page: Page, y: number) {
   await page.mouse.move(box.x + 60, box.y + y); await page.mouse.down(); await page.mouse.move(box.x + 300, box.y + y, { steps: 4 }); await page.mouse.up();
   await expect(items(page)).toHaveCount(before + 1);
 }
+/** An export of the ribbon. */
+const exportFrom = async (page: Page, name: string) => { await page.locator('.home-ribbon summary').filter({ hasText: 'Exporteren' }).click(); await page.getByRole('button', { name, exact: true }).click(); };
 /** A text typed at a place on the canvas, in the field that opens there. */
 async function type(page: Page, at: { x: number; y: number }, text: string) {
   await tool(page, 'Tekst').click(); await surface(page).click({ position: at }); await textField(page).fill(text);
@@ -116,6 +125,52 @@ test.describe('desktop app', () => {
     await expect(tabs(page)).toHaveCount(1);
     await page.locator('.toast').getByRole('button', { name: 'Weer openen' }).click();
     await expect(tabs(page)).toHaveCount(2); await expect(items(page)).toHaveCount(1);
+  });
+
+  test('the export is of the drawing at the click: not of another drawing an assistant brought in front, nor of its change meanwhile', async ({ page }) => {
+    await desktop(page);
+    await type(page, { x: 60, y: 60 }, 'Keuken'); await page.getByRole('button', { name: 'Tekst toepassen', exact: true }).click(); await expect(items(page)).toHaveCount(1);
+    const waiting = () => expect.poll(() => mock(page, state => typeof state.answerSave)).toBe('function');
+    // An assistant changes the background while the window is open: the file has the drawing as it was at the click.
+    await exportFrom(page, 'SVG'); await waiting();
+    expect((await ask(page, 'canvas.background', { color: '#ff0000' })).error).toBeNull();
+    await mock(page, state => state.answerSave!('C:\\Uit\\keuken.svg'));
+    await expect.poll(() => mock(page, state => state.written)).toEqual(['C:\\Uit\\keuken.svg']);
+    const [svg] = await mock(page, state => state.contents.map(content => content.text));
+    expect(svg).toContain('Keuken'); expect(svg.toLowerCase()).toContain('#ffffff'); expect(svg.toLowerCase()).not.toContain('#ff0000');
+    // An assistant brings a new drawing in front: the project file is still the one of the click.
+    await page.waitForTimeout(900);
+    await exportFrom(page, 'IFCX'); await waiting();
+    expect((await ask(page, 'file.new', {})).error).toBeNull(); await expect(tabs(page)).toHaveCount(2); await expect(items(page)).toHaveCount(0);
+    await mock(page, state => state.answerSave!('C:\\Uit\\keuken.ifcx'));
+    await expect.poll(() => mock(page, state => state.written.length)).toBe(2);
+    const ifcx = await mock(page, state => state.contents[1].text);
+    expect(ifcx).toContain('Keuken'); expect(ifcx.toLowerCase()).toContain('#ff0000'); // the background the assistant gave before this click
+  });
+
+  test('the export is written also when its drawing was closed meanwhile', async ({ page }) => {
+    await desktop(page);
+    await type(page, { x: 60, y: 60 }, 'Zolder'); await page.getByRole('button', { name: 'Tekst toepassen', exact: true }).click(); await expect(items(page)).toHaveCount(1);
+    await exportFrom(page, 'SVG'); await expect.poll(() => mock(page, state => typeof state.answerSave)).toBe('function');
+    await page.getByRole('button', { name: /^Tabblad sluiten: / }).click();
+    await page.locator('dialog[open]').getByRole('button', { name: 'Sluiten zonder opslaan' }).click(); await expect(items(page)).toHaveCount(0);
+    await mock(page, state => state.answerSave!('C:\\Uit\\zolder.svg'));
+    await expect.poll(() => mock(page, state => state.written)).toEqual(['C:\\Uit\\zolder.svg']);
+    expect(await mock(page, state => state.contents[0].text)).toContain('Zolder');
+  });
+
+  test('what is typed in the save window is where it goes, as before: another extension, or none', async ({ page }) => {
+    await desktop(page); await line(page, 100);
+    await exportFrom(page, 'JPEG'); await expect.poll(() => mock(page, state => typeof state.answerSave)).toBe('function');
+    await mock(page, state => state.answerSave!('C:\\Uit\\x.png'));
+    await expect.poll(() => mock(page, state => state.written)).toEqual(['C:\\Uit\\x.png']);
+    expect(await mock(page, state => state.contents[0].start)).toBe('ffd8ff'); // a JPEG, as asked
+    await page.waitForTimeout(900);
+    await exportFrom(page, 'JPEG'); await expect.poll(() => mock(page, state => typeof state.answerSave)).toBe('function');
+    await mock(page, state => state.answerSave!('/home/ik/tekening')); // a system that adds no extension
+    await expect.poll(() => mock(page, state => state.written.length)).toBe(2);
+    expect(await mock(page, state => [state.written[1], state.contents[1].start])).toEqual(['/home/ik/tekening', 'ffd8ff']);
+    await expect(page.locator('.toast')).toHaveCount(0);
   });
 
   test('the export of the person asks where in the save window first: an assistant gets its answer meanwhile, then the file is written', async ({ page }) => {

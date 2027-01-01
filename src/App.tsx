@@ -622,17 +622,25 @@ export default function App() {
     } catch (error) { throw new Error(`docs_weigert: ${hostErrorMessage(error)}`); }
     finally { setBusy(false); }
   };
+  /** The person's export: the drawing and its file at the click, and the place the person chose for it (exportAs). */
+  const exporting = useRef<{ doc: PaintDocument; opened: Opened | null; path?: string } | null>(null);
   /**
-   * The person's export. In the desktop app the save window comes first, outside the turn of the session, so an assistant
-   * never waits for the person's answer; then file.export writes the drawing as it is then. In the browser file.export gets
-   * only a name, and the download is the browser's (context, write).
+   * The person's export, of the drawing as it is at the click, with the text being typed and the fills that are coming. In
+   * the desktop app the save window comes next, outside the turn of the session, so an assistant never waits for the
+   * person's answer; whatever it does meanwhile is not in the file. Then file.export writes that drawing, also when its tab
+   * was closed meanwhile, where the person chose, as it is typed there (context, write). In the browser it is a download.
    */
   const exportAs = async (format: DocsFormat | 'ifcxb') => {
     if (live.current.busy || twice(format)) return;
-    const extension = format === 'jpeg' ? 'jpg' : format, name = `${fileName(live.current.doc.name)}.${extension}`;
-    let path: string | null = name;
-    if (isDesktop()) try { path = await askSavePath(name, extension); } catch (error) { fail(error); return; }
-    if (path) await command('file.export', { path, format });
+    const extension = format === 'jpeg' ? 'jpg' : format;
+    let shot: NonNullable<typeof exporting.current>;
+    try { const { base, opened } = await prepare(); shot = { doc: base, opened }; } catch (error) { fail(error); return; } finally { setBusy(false); }
+    const name = `${fileName(shot.doc.name)}.${extension}`;
+    if (isDesktop()) {
+      try { const path = await askSavePath(name, extension); if (!path) return; shot.path = path; } catch (error) { fail(error); return; }
+    }
+    exporting.current = shot;
+    try { await command('file.export', { path: name, format }); } finally { exporting.current = null; }
   };
   const exportPng = () => exportAs('png');
   /** What the session says, in the language of the app. */
@@ -662,7 +670,7 @@ export default function App() {
    * a name alone is asked for as ever: the save window of the desktop app, a download in the browser; a whole path, which the
    * save window of the session gave, is written there.
    */
-  const context = (person = false): Context => ({
+  const context = (person = false, shot?: typeof exporting.current): Context => ({
     render: renderDocument, capture: captureDrawing,
     // The logo of the house style chosen in this app. What goes wrong the person hears in the words of the app.
     async logo(watermark) {
@@ -674,13 +682,13 @@ export default function App() {
     style: { color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled, font: live.current.textFont, bold: live.current.textBold },
     async write({ path, format, overwrite, doc }) {
       const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase(), kind = extension && (extension === format || (format === 'jpeg' && extension === 'jpg')) ? extension : format === 'jpeg' ? 'jpg' : format;
-      const file = await encode(format, doc, live.current.opened);
+      const file = await encode(format, doc, shot ? shot.opened : live.current.opened), target = shot?.path ?? path;
       if (!person) return assistantWrite(path, kind, new Uint8Array(await file.arrayBuffer()), overwrite);
       setBusy(false);
-      if (isDesktop() && /[/\\]/.test(path)) await (await import('@tauri-apps/plugin-fs')).writeFile(path, new Uint8Array(await file.arrayBuffer()));
-      else if (!await saveFile(baseName(path), file, kind)) throw new NotNow();
+      if (isDesktop() && /[/\\]/.test(target)) await (await import('@tauri-apps/plugin-fs')).writeFile(target, new Uint8Array(await file.arrayBuffer()));
+      else if (!await saveFile(baseName(target), file, kind)) throw new NotNow();
       if (format === 'png') notify(t('exportDone'));
-      return path;
+      return target;
     },
   });
   /** Waits until an assistant may go on: not while Paint is at work, a fill is coming, the person draws or drags, or the drafts
@@ -703,7 +711,13 @@ export default function App() {
     async run(id, params) {
       const byAssistant = agentRun.current === id; agentRun.current = null;
       // The person's export, as before: with the text being typed and the fills that are coming, and busy while it is made.
-      if (id === 'file.export' && !byAssistant) try { return (await apply(id, params, (await prepare()).base, context(true))).value ?? null; } finally { setBusy(false); }
+      if (id === 'file.export' && !byAssistant) {
+        const shot = exporting.current; exporting.current = null;
+        try {
+          if (shot) startBusy();
+          return (await apply(id, params, shot ? shot.doc : (await prepare()).base, context(true, shot))).value ?? null;
+        } finally { setBusy(false); }
+      }
       if (!changesDrawing(id)) return (await apply(id, params, live.current.doc, context(!byAssistant))).value ?? null;
       // As before: the background and Clear go in at once; the rest after the text being typed and the fills that are coming.
       // The person's placed text: at once, and on the object it was opened on, also when an assistant moved it in the list meanwhile.
