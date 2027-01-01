@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { createMcpHandler, isLegacyRequest, Server, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { packageVersion } from '../shared/version.js';
-import { ApiError, cloudToolDefinitions, cloudToolNames, openApiDocument, type CloudToolResult } from './cloud-tools.js';
+import { ApiError, cloudToolDefinitions, cloudToolNames, openApiDocument, runsAlone, type CloudToolResult } from './cloud-tools.js';
 import type { WorkerReply } from './cloud-worker.js';
 
 /**
@@ -106,6 +106,26 @@ const WORKER_LIMITS = { maxOldGenerationSizeMb: 320 };
 const timedOut = () => new ApiError(504, 'TIJDSLIMIET', 'De bewerking duurde te lang.');
 const internal = () => new ApiError(500, 'INTERNE_FOUT', 'De dienst kon het verzoek niet verwerken.');
 
+/** Who may run: calls in order of arrival, side by side, but a call that needs much memory waits for the others and runs alone. */
+class Turns {
+  private readonly waiting: { alone: boolean; go: (done: () => void) => void }[] = [];
+  private running = 0;
+  private alone = false;
+
+  /** Resolves when it is this call's turn, with the function that ends the turn. */
+  take(alone: boolean) {
+    return new Promise<() => void>(go => { this.waiting.push({ alone, go }); this.next(); });
+  }
+
+  private next() {
+    while (this.waiting.length && !this.alone && !(this.waiting[0].alone && this.running)) {
+      const { alone, go } = this.waiting.shift()!;
+      this.running++; this.alone = alone;
+      go(() => { this.running--; this.alone = false; this.next(); });
+    }
+  }
+}
+
 /**
  * The tool calls of one request: each in a fresh worker thread, one after another, so a request holds at most one
  * worker. A call settles once its worker has exited, so the slot is free when the caller gets the answer.
@@ -115,8 +135,13 @@ class ToolRun {
   private stopped = false;
   private queue: Promise<unknown> = Promise.resolve();
 
+  constructor(private readonly turns: Turns) {}
+
   run(name: string, args: unknown): Promise<CloudToolResult> {
-    const next = this.queue.then(() => this.start(name, args));
+    const next = this.queue.then(async () => {
+      const done = await this.turns.take(runsAlone(name, args));
+      try { return await this.start(name, args); } finally { done(); }
+    });
     this.queue = next.catch(() => {});
     return next;
   }
@@ -206,7 +231,7 @@ export function createCloudApi({ keyDigests = configuredKeyDigests(), maxConcurr
   const knownPaths = new Set(['/v1/health', '/v1/openapi.json', '/v1/tools', '/mcp', ...cloudToolNames.map(name => `/v1/tools/${name}`)]);
   const apiDescription = openApiDocument(packageVersion);
   let inFlight = 0;
-  const runs = new Set<ToolRun>();
+  const runs = new Set<ToolRun>(), turns = new Turns();
 
   /**
    * MCP: a 2025-era client gets a stateless transport with JSON responses, a 2026 client the modern handler. That one
@@ -256,7 +281,7 @@ export function createCloudApi({ keyDigests = configuredKeyDigests(), maxConcurr
       // Refuse before reading the body, so waiting requests take no memory.
       if (inFlight >= maxConcurrent) { response.setHeader('Retry-After', '1'); throw new ApiError(503, 'DIENST_BEZET', 'Alle plaatsen voor bewerkingen zijn bezet.'); }
       inFlight++;
-      const run = new ToolRun();
+      const run = new ToolRun(turns);
       runs.add(run);
       let released = false, expired = false, timer: NodeJS.Timeout | undefined;
       const release = () => { if (!released) { released = true; inFlight--; runs.delete(run); } };

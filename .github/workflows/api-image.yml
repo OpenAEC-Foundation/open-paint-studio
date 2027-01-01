@@ -156,6 +156,12 @@ jobs:
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$base/mcp")
           expect 'POST /mcp tools/list' 200 "$(tail -n 1 <<< "$mcp")"
           expect 'MCP tools' 5 "$(head -n -1 <<< "$mcp" | jq '.result.tools | length')"
+          # The heaviest drawings, two at a time, from a second container: its memory does not count here.
+          docker run --rm -i --network "container:$container" -e BASE="$base" -e KEY="$key" "$IMAGE_REF" node --input-type=module - < packaging/api/smoke-memory.mjs
+          expect 'container still running' true "$(docker inspect "$container" --format '{{.State.Running}}')"
+          expect 'container killed for memory' false "$(docker inspect "$container" --format '{{.State.OOMKilled}}')"
+          expect 'processes killed for memory' 0 "$(docker exec "$container" sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events)"
+          echo "Peak memory: $(( $(docker exec "$container" cat /sys/fs/cgroup/memory.peak) / 1048576 )) MiB of $(( $(docker exec "$container" cat /sys/fs/cgroup/memory.max) / 1048576 )) MiB"
       - uses: docker/login-action@v3
         if: inputs.version
         with:
