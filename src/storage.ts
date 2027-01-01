@@ -80,9 +80,14 @@ async function oneByOne(): Promise<Restored> {
 async function restore(): Promise<Restored> {
   const db = draftDb = await openDrafts();
   const read = <T>(key: string) => transaction<T>(db, 'readonly', store => store.get(key));
+  // All in one transaction: another window may save in between, and a drawing that just moved to its list would be in no list here.
   const look = async () => {
-    const keys = (await transaction(db, 'readonly', store => store.getAllKeys()) ?? []).map(String), lists: Record<string, OpenTabs> = {};
-    for (const key of keys) if (key.startsWith('tabs-')) { const list = await read<OpenTabs>(key); if (list) lists[key.slice(5)] = list; }
+    const lists: Record<string, OpenTabs> = {};
+    const keys = (await transaction(db, 'readonly', store => {
+      const all = store.getAllKeys();
+      all.onsuccess = () => { for (const key of all.result.map(String)) if (key.startsWith('tabs-')) { const list = store.get(key); list.onsuccess = () => { if (list.result) lists[key.slice(5)] = list.result; }; } };
+      return all;
+    }) ?? []).map(String);
     return { keys, lists, listed: new Set(Object.values(lists).flatMap(list => list.ids)) };
   };
   let { keys, lists, listed } = await look();
@@ -103,7 +108,7 @@ async function restore(): Promise<Restored> {
     return tabs;
   };
   const load = async (id: string) => {
-    const open = lists[id], tabs = await loadTabs(open?.ids ?? [id], open);
+    const open = lists[id], tabs = await loadTabs(open?.ids ?? (listed.has(id) ? [] : [id]), open); // listed: it moved to another window since
     // An older version only knows 'current', and may have drawn there after its tab was closed here.
     if (open && id === 'current' && !listed.has(id)) tabs.push(...(await loadTabs([id])).filter(drawn));
     return { id, tabs, active: open?.active ?? id, time: await read<number>(savedAt(id)) ?? 0 };
@@ -142,7 +147,9 @@ async function restore(): Promise<Restored> {
   if (others.length || !reloaded) {
     const loose: string[] = [];
     for (const key of keys) if (key.startsWith('tab-') && !listed.has(key) && (!navigator.locks || await claim(key))) loose.push(key);
-    take((await loadTabs(loose)).filter(drawn));
+    // The window that had one may have listed it and closed just before the claim. From here on nobody can.
+    if (loose.length) ({ keys, lists, listed } = await look());
+    take((await loadTabs(loose.filter(key => !listed.has(key)))).filter(drawn));
   }
   if (!tabs.length) tabs = [{ id: keys.includes(id) || listed.has(id) ? `tab-${crypto.randomUUID()}` : id, saved: false }];
   if (!tabs.some(tab => tab.id === active)) active = tabs[0].id;
