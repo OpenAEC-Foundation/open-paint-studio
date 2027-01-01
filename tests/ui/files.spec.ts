@@ -112,6 +112,19 @@ test.describe('desktop app', () => {
     expect(readFileSync(dialogs.save, 'utf8')).toContain('Vliering'); expect(readFileSync(path, 'utf8')).toBe(theirs);
   });
 
+  test('the first key after Openen counts: Ctrl+S saves and Ctrl+Shift+S asks where, with nothing of a closed window in focus', async ({ page }, info) => {
+    const folder = info.outputPath('files'), path = join(folder, 'huis.ifcx'); mkdirSync(folder, { recursive: true }); writeFileSync(path, shared);
+    const { dialogs } = await desktop(page, folder); dialogs.open = path;
+    const hidden = () => page.evaluate(() => document.activeElement?.closest('dialog:not([open])') !== null);
+    await page.keyboard.press('Control+o'); await confirm(page); await expect(tabs(page).first()).toContainText('huis.ifcx'); expect(await hidden()).toBe(false);
+    await line(page, 100);
+    // Opened once more: it is open already, so it comes in front; the window of the details closes by its own button.
+    await page.keyboard.press('Control+o'); await confirm(page); await expect(toast(page)).toContainText('Staat al open'); expect(await hidden()).toBe(false);
+    await page.keyboard.press('Control+s'); await expect(toast(page)).toContainText('IFCX opgeslagen'); expect(dialogs.asked).toEqual([]); kept(readFileSync(path, 'utf8'));
+    await page.keyboard.press('Control+o'); await confirm(page); await expect(page.locator('dialog[open]')).toHaveCount(0);
+    dialogs.save = join(folder, 'kopie'); await page.keyboard.press('Control+Shift+s'); await expect(tabs(page).first()).toContainText('kopie.ifcx'); expect(basename(dialogs.asked[0])).toBe('huis.ifcx');
+  });
+
   test('a file that is open already comes in front instead of opening twice; Save as asks where', async ({ page }, info) => {
     const folder = info.outputPath('files'), path = join(folder, 'huis.ifcx'); mkdirSync(folder, { recursive: true }); writeFileSync(path, shared);
     const { dialogs } = await desktop(page, folder); dialogs.open = path;

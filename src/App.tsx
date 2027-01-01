@@ -796,7 +796,7 @@ export default function App() {
       const target = e.target as HTMLElement, typing = target.closest('textarea, select, input:not([type=range], [type=checkbox], [type=color])') !== null, fileKey = (e.ctrlKey || e.metaKey) && ['s', 'o'].includes(e.key.toLowerCase());
       if (fileKey) e.preventDefault(); // never the page of the browser itself
       // Saving works while typing too; the other keys belong to the field. A slider only needs the arrows.
-      if (target.closest('dialog') || modal || fileOpen || busy || question || objectDrag.current || (typing && !fileKey)) return;
+      if (target.closest('dialog[open]') || modal || fileOpen || busy || question || objectDrag.current || (typing && !fileKey)) return;
       if(e.key==='Delete' && selection!==null && tool==='select' && !(e.target as HTMLElement).closest('.document-tabs')){e.preventDefault();void command('selection.delete');return;}
       if(e.key==='F11'){e.preventDefault();void command('view.focus');return;}
       if ((e.ctrlKey || e.metaKey) && ['a', 's', 'o', 'z', 'y'].includes(e.key.toLowerCase())) e.preventDefault();
