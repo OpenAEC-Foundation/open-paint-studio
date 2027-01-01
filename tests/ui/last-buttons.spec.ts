@@ -103,6 +103,15 @@ test.describe('desktop app', () => {
     await expect(tabs(page)).toHaveCount(2); await expect(items(page)).toHaveCount(1);
   });
 
+  test('the export of the person asks where in the save window, as before; cancelled, nothing is said', async ({ page }) => {
+    await desktop(page); await line(page, 100);
+    await page.locator('.home-ribbon summary').filter({ hasText: 'Exporteren' }).click(); await page.getByRole('button', { name: 'JPEG', exact: true }).click();
+    const asked = () => page.evaluate(() => (window as unknown as { agentMock: Mock }).agentMock.calls.filter(call => call.command === 'plugin:dialog|save').map(call => call.args.options));
+    await expect.poll(asked).toEqual([expect.objectContaining({ defaultPath: 'Untitled.jpg', filters: [{ name: 'JPG', extensions: ['jpg'] }] })]);
+    await page.waitForTimeout(300); await expect(page.locator('.toast')).toHaveCount(0);
+    await expect(page.locator('.processing-indicator')).toHaveCount(0);
+  });
+
   test('file.open with kind project takes only an .ifcx or .ifcxb', async ({ page }) => {
     await desktop(page);
     expect((await ask(page, 'file.open', { path: 'C:\\Tekeningen\\foto.png', kind: 'project' })).error).toBe('file.open: kind is project, so path has to end in .ifcx or .ifcxb.');
