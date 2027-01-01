@@ -28,7 +28,7 @@ import { installSiteAppTools } from './supercloud/appTools';
 import { HOST_PREFERENCES, waitForHost, hostLanguage, hostTheme, type SiteHost } from './supercloud/host';
 import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersion, saveAs as saveAsInDocs, hostErrorMessage, type DocsFile, type DocsFormat, type OpenedDocsFile, type SaveOutcome } from './supercloud/docs';
 import { isPlatformBuild, publicAsset } from './supercloud/platform';
-import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, logoOperation, rasteriseLogo, watermarkOperation, WATERMARK_OPACITY, type HouseStyle } from './huisstijl';
+import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, rasteriseLogo, WATERMARK_OPACITY, type HouseStyle } from './huisstijl';
 import HuisstijlDialog from './components/HuisstijlDialog';
 import { apply, type Context, type Params } from './module/commands';
 import { execute, NotNow, onCommand, Told, type About, type By } from './openaec-kit/session';
@@ -614,8 +614,15 @@ export default function App() {
    * What a command of the module needs from the window: the renderer, the tool, a small picture (document.preview) and a file
    * to write. Only an assistant gets to file.export through the session: the person's own export has its save window.
    */
-  const context = (): Context => ({
+  const context = (person = false): Context => ({
     render: renderDocument, capture: captureDrawing,
+    // The logo of the house style chosen in this app. What goes wrong the person hears in the words of the app.
+    async logo(watermark) {
+      const logo = houseStyleNow.current.logo;
+      if (!logo) return null;
+      try { return await (watermark ? rasteriseLogo(logo, 2048, WATERMARK_OPACITY) : rasteriseLogo(logo)); }
+      catch { throw new Error(person ? t('huisstijlLogoFailed') : 'image.logo: the logo of the house style could not be read.'); }
+    },
     style: { color: live.current.color, size: live.current.size, opacity: live.current.opacity / 100, filled: live.current.filled, font: live.current.textFont, bold: live.current.textBold },
     async write({ path, format, overwrite, doc }) {
       const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase(), kind = extension && (extension === format || (format === 'jpeg' && extension === 'jpg')) ? extension : format === 'jpeg' ? 'jpg' : format;
@@ -642,12 +649,12 @@ export default function App() {
     name: () => live.current.doc.name,
     async run(id, params) {
       const byAssistant = agentRun.current === id; agentRun.current = null;
-      if (!changesDrawing(id)) return (await apply(id, params, live.current.doc, context())).value ?? null;
+      if (!changesDrawing(id)) return (await apply(id, params, live.current.doc, context(!byAssistant))).value ?? null;
       // As before: the background and Clear go in at once; the rest after the text being typed and the fills that are coming.
       const direct = atOnce.has(id);
       try {
         const { id: tab, base } = direct ? { id: live.current.tabId, base: live.current.doc } : await prepare();
-        const { doc: next, value } = await apply(id, params, base, context());
+        const { doc: next, value } = await apply(id, params, base, context(!byAssistant));
         const keepsSelection = id === 'canvas.background' || (id === 'canvas.keepObjects' && params.keep === true);
         if (next && !(byAssistant ? asAgent(() => finish(tab, base, next)) : finish(tab, base, next))) throw new ChangedMeanwhile();
         if (next && !keepsSelection) setSelection(null);
@@ -993,17 +1000,10 @@ export default function App() {
   }
   /** The logo of the house style as an image object of its own, bottom right or as a watermark; one step to undo. */
   async function insertLogo(watermark=false){
-    const logo=houseStyle.logo;
-    if(!logo||live.current.busy)return;
-    let png:Awaited<ReturnType<typeof rasteriseLogo>>;
-    try{await prepare();png=await (watermark?rasteriseLogo(logo,2048,WATERMARK_OPACITY):rasteriseLogo(logo));}
-    catch{notify(t('huisstijlLogoFailed'));return;}
-    finally{setBusy(false);}
-    try{
-      const vector=live.current.doc.retainVectors;
-      await add((watermark?watermarkOperation:logoOperation)(png,live.current.doc));
-      if(vector)setTool('select'); // shows it selected, ready to move
-    }catch(error){fail(error);}
+    if(!houseStyle.logo||live.current.busy)return;
+    const vector=live.current.doc.retainVectors;
+    if(!await command('image.logo',{watermark})||!vector)return;
+    setSelection(live.current.doc.operations.length-1);setTool('select'); // shows it selected, ready to move
   }
   async function showFormats(){setModal('formats');if(formats.length)return;setBusy(true);try{setFormats((await supportedFormats()).formats);}catch(error){fail(error);}finally{setBusy(false);}}
   /**

@@ -9,6 +9,7 @@ import { operationBounds, transformedOperation, withFills } from '../../shared/g
 import { documentSvg } from '../../shared/svg.js';
 import { filterDocument, fixFills, flatten, recolorFill, transformDocument, type Render, type TransformAction } from '../documentCommands.js';
 import { openProject } from '../project.js';
+import { logoOperation, watermarkOperation } from './logo.js';
 import list from './commands.json' with { type: 'json' };
 
 export type Params = Record<string, unknown>;
@@ -27,6 +28,9 @@ export interface Context {
   write?(request: { path: string; format: ExportFormat; overwrite: boolean; doc: PaintDocument }): Promise<string>;
   /** The drawing as an image file at its own size. Without a window, file.export needs it for PNG, JPEG and WebP. */
   encode?(doc: PaintDocument, format: 'png' | 'jpeg' | 'webp'): Promise<Uint8Array>;
+  /** The logo of the house style as a PNG, see-through for a watermark; null when the house style has none. Only the window has
+   * the house style (src/huisstijl.ts): without it image.logo says so. */
+  logo?(watermark: boolean): Promise<{ data: string; width: number; height: number } | null>;
   /** An image file as a PNG data URL, already within the limits of the app (src/images.ts). Without a window, opening an image needs it. */
   decode?(bytes: Uint8Array): Promise<{ data: string; width: number; height: number }>;
 }
@@ -271,6 +275,14 @@ const handlers: Record<string, Handler> = {
     if (kind !== 'adjust' && [brightness, contrast, saturation].some(value => value !== undefined)) throw new Error(`image.filter: brightness, contrast and saturation go with kind adjust, not with ${kind}.`);
     const corrections = { brightness: (brightness as number | undefined) ?? 0, contrast: (contrast as number | undefined) ?? 0, saturation: (saturation as number | undefined) ?? 100 };
     return changed('image.filter', await filterDocument(doc, kind as 'grayscale' | 'invert' | 'sepia' | 'adjust', ctx.render, corrections));
+  },
+  'image.logo': async ({ watermark }, doc, ctx) => {
+    if (!ctx.logo) throw new Error('image.logo: the house style cannot be read here, without a window. Give it in the open app.');
+    const png = await ctx.logo(watermark === true);
+    if (!png) throw new Error('image.logo: the house style has no logo. The person chooses a house style with a logo in the app (House style).');
+    if (doc.operations.length >= MAX_OBJECTS) throw new Error(`image.logo: a drawing holds at most ${MAX_OBJECTS} objects.`);
+    const op = (watermark === true ? watermarkOperation : logoOperation)(png, doc);
+    return changed('image.logo', await flatten({ ...doc, operations: [...doc.operations, op] }, ctx.render));
   },
   'canvas.background': ({ color }, doc) => changed('canvas.background', { ...doc, background: color as string }),
   'canvas.clear': (_, doc) => changed('canvas.clear', { ...doc, operations: [] }),

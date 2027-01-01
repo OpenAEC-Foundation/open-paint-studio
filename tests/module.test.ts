@@ -13,6 +13,7 @@ import { encodeRasterIfcx, ifcxbBytes, places, readIfcxText, textOfIfcx } from '
 import { projectText } from '../src/project.js';
 import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
+import { logoOperation, watermarkOperation } from '../src/module/logo.js';
 import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, told, write, type Context, type ExportFormat } from '../src/module/commands.js';
 
 async function render(doc: PaintDocument) {
@@ -149,7 +150,7 @@ test('commands.json: only commands about the screen itself need the open app', (
   const others = commands.filter(command => !moduleCommands.has(command.id)).map(command => command.id);
   assert.deepEqual(others.filter(id => !/^(file|edit|app|view|tool|selection)\./.test(id) && id !== 'document.select'), [], 'the rest is for the session or the window');
   assert.deepEqual([...moduleCommands].sort(), ['canvas.background', 'canvas.clear', 'canvas.keepObjects', 'document.inspect', 'document.preview', 'draw.fill', 'draw.shapes', 'file.export',
-    'image.crop', 'image.filter', 'image.flip', 'image.resize', 'image.rotate', 'object.delete', 'object.list', 'object.update']);
+    'image.crop', 'image.filter', 'image.flip', 'image.logo', 'image.resize', 'image.rotate', 'object.delete', 'object.list', 'object.update']);
   // Menus and windows are no commands (voor-agents.md, Al besloten), and no field gives a command yet.
   assert.deepEqual(commands.filter(command => /^app\.(fileMenu|dialog)$/.test(command.id) || command.typing).map(command => command.id), []);
 });
@@ -283,6 +284,25 @@ test('reading: document.inspect, object.list and document.preview', async () => 
   await assert.rejects(apply('document.preview', { format: 'png' }, doc, { render }), /format svg/);
 });
 
+test('image.logo: the logo of the house style as an image object of its own, bottom right or as a watermark', async () => {
+  const doc = await drawing(), asked: boolean[] = [];
+  const png = { data: createCanvas(40, 20).toDataURL('image/png'), width: 40, height: 20 };
+  const branded: Context = { ...ctx, logo: async watermark => { asked.push(watermark); return png; } };
+  const { doc: small } = await run('image.logo', {}, doc, branded), { doc: large } = await run('image.logo', { watermark: true }, doc, branded);
+  assert.deepEqual(asked, [false, true]);
+  for (const [next, place] of [[small, logoOperation(png, doc)], [large, watermarkOperation(png, doc)]] as const) {
+    assert.equal(next!.operations.length, doc.operations.length + 1);
+    const { id: _, ...added } = next!.operations.at(-1)!, { id: __, ...expected } = place;
+    assert.deepEqual(added, expected);
+  }
+  // Without vectors the drawing stays one image, as every edit does.
+  const flat = { ...doc, retainVectors: false };
+  assert.equal((await run('image.logo', {}, flat, branded)).doc!.operations.length, 1);
+  await assert.rejects(apply('image.logo', {}, doc, { ...ctx, logo: async () => null }), /image\.logo: the house style has no logo/);
+  await assert.rejects(apply('image.logo', {}, doc, ctx), /image\.logo: the house style cannot be read here, without a window/);
+  await assert.rejects(apply('image.logo', { watermark: 'yes' }, doc, branded), /watermark/);
+});
+
 test('file.export hands the drawing to the writer of the host, in the format of the path', async () => {
   const doc = await drawing(), asked: { path: string; format: ExportFormat; overwrite: boolean; doc: PaintDocument }[] = [];
   const writing: Context = { render, write: async request => { asked.push(request); return `C:/uit/${request.path.split('/').pop()}`; } };
@@ -362,6 +382,7 @@ test('without a window: the bundle runs in a bare engine and keeps one drawing (
   await assert.rejects(openaec.run('document.preview', { format: 'png' }), (error: Error) => /needs the app for a PNG/.test(error.message));
   await assert.rejects(openaec.run('image.rotate', { direction: 'left', angle: 90 }), (error: Error) => error.message === 'image.rotate: angle is not a parameter. It takes: direction.');
   await assert.rejects(openaec.run('file.save', {}), (error: Error) => /the session or the window carries it out/.test(error.message));
+  await assert.rejects(openaec.run('image.logo', { watermark: true }), (error: Error) => error.message === 'image.logo: the house style cannot be read here, without a window. Give it in the open app.');
   assert.match((plain(await openaec.run('document.preview', {})) as { svg: string }).svg, /^<svg [^>]*width="800" height="1200"/);
   assert.deepEqual(plain(await openaec.run('file.export', { path: 'a.svg' })), { path: '/out/a.svg', format: 'svg' });
   await assert.rejects(openaec.run('file.export', { path: 'a.png' }), (error: Error) => error.message === 'file.export as png needs the app: there is no renderer here. Export as svg, ifcx or ifcxb.');
