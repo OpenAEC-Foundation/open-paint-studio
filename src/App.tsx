@@ -30,7 +30,7 @@ import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersi
 import { isPlatformBuild, publicAsset } from './supercloud/platform';
 import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, rasteriseLogo, WATERMARK_OPACITY, type HouseStyle } from './huisstijl';
 import HuisstijlDialog from './components/HuisstijlDialog';
-import { apply, notOfKind, type Context, type Params } from './module/commands';
+import { apply, checkParams, notOfKind, type Context, type Params } from './module/commands';
 import { execute, NotNow, onCommand, Told, type About, type By } from './openaec-kit/session';
 import { aboutLabels, atOnce, ChangedMeanwhile, changesDrawing, startPaintSession, type Bridge } from './paintSession';
 import { inApp, readBytes, saveDocument } from './openaec-kit/file';
@@ -245,18 +245,47 @@ export default function App() {
     } catch (error) { fail(error); }
     finally { if (!base.retainVectors) setBusy(false); }
   }, [addFill, commit, fail, finish, startBusy]);
-  /** Puts the text being typed in the drawing it is typed in. Nothing happens without text. */
-  const applyText = useCallback(async () => {
+  /** The text being typed as the object it becomes, and where: -1 for a new one. Null without text. */
+  const typedText = () => {
     const { textBox: open, text: typed, color, size, opacity, textFont: fontFamily, textBold: bold, doc: base } = live.current;
-    if (!open || !typed.trim()) return;
+    if (!open || !typed.trim()) return null;
     // The text may have another place since it was opened, or be gone; then this becomes a text of its own.
     const { from, index: was } = open, same = was !== undefined && from?.length === base.operations.length && base.operations[was]?.type === 'text';
     const index = was === undefined || !from ? -1 : same ? was : follow(from, base.operations, was), existing = base.operations[index];
-    const op: Operation = { ...(existing?.type === 'text' ? existing : { type: 'text', at: open.at }), text: typed, color, size: Math.max(1, size), opacity: opacity / 100, fontFamily, bold };
+    const op = { ...(existing?.type === 'text' ? existing : { type: 'text' as const, at: open.at }), text: typed, color, size: Math.max(1, size), opacity: opacity / 100, fontFamily, bold };
+    return { index, op, base, edits: existing?.type === 'text' };
+  };
+  /** Puts the text being typed in the drawing it is typed in, at once: before what the person does next. Nothing happens without text. */
+  const applyText = useCallback(async () => {
+    const typed = typedText();
+    if (!typed) return;
+    const { index, op, base } = typed;
     live.current = { ...live.current, textBox: null }; setTextBox(null);
     if (index < 0) await add(op);
     else try { commit({ ...base, operations: base.operations.map((item, i) => i === index ? op : item) }); } catch (error) { fail(error); }
   }, [add, commit, fail]);
+  /** The text the person placed (Place, Ctrl+Enter) goes in through draw.shapes, or object.update for a text it changes:
+   * the same object, selection and step to undo as applyText gives. What those do not take, such as a size above 200, as before. */
+  const placing = useRef<string | null>(null);
+  async function placeText() {
+    const typed = typedText();
+    if (!typed) return;
+    const { index, op, edits } = typed, look = { text: op.text, color: op.color, size: op.size, opacity: op.opacity, font: op.fontFamily, bold: op.bold };
+    const [id, params]: [string, Params] = index < 0 ? ['draw.shapes', { shapes: [{ kind: 'text', at: op.at, ...look }] }] : ['object.update', { index, ...look }];
+    try { if (index >= 0 && !edits) throw new Error('not a text'); checkParams(id, params); } catch { await applyText(); return; }
+    live.current = { ...live.current, textBox: null }; setTextBox(null);
+    // As applyText: at once, busy only while a drawing without vectors becomes one image again.
+    const vector = live.current.doc.retainVectors;
+    if (!vector) startBusy();
+    placing.current = id;
+    try {
+      await execute(id, params);
+      if (index < 0 && vector) setSelection(live.current.doc.operations.length - 1);
+    } catch (error) {
+      if (error instanceof Told) tell(error.message, true, error.about);
+      else if (!(error instanceof ChangedMeanwhile) && !(error instanceof NotNow)) fail(error);
+    } finally { placing.current = null; if (!vector) setBusy(false); }
+  }
   /** Before something that works on the whole drawing: what the user already typed and filled belongs to it. */
   const prepare = useCallback(async () => {
     startBusy();
@@ -656,11 +685,12 @@ export default function App() {
       if (id === 'file.export' && !byAssistant) try { return (await apply(id, params, (await prepare()).base, context(true))).value ?? null; } finally { setBusy(false); }
       if (!changesDrawing(id)) return (await apply(id, params, live.current.doc, context(!byAssistant))).value ?? null;
       // As before: the background and Clear go in at once; the rest after the text being typed and the fills that are coming.
-      const direct = atOnce.has(id);
+      const placed = !byAssistant && placing.current === id; placing.current = null;
+      const direct = atOnce.has(id) || placed;
       try {
         const { id: tab, base } = direct ? { id: live.current.tabId, base: live.current.doc } : await prepare();
         const { doc: next, value } = await apply(id, params, base, context(!byAssistant));
-        const keepsSelection = id === 'canvas.background' || (id === 'canvas.keepObjects' && params.keep === true);
+        const keepsSelection = placed || id === 'canvas.background' || (id === 'canvas.keepObjects' && params.keep === true);
         if (next && !(byAssistant ? asAgent(() => finish(tab, base, next)) : finish(tab, base, next))) throw new ChangedMeanwhile();
         if (next && !keepsSelection) setSelection(null);
         return value ?? null;
@@ -955,7 +985,7 @@ export default function App() {
     setTool('select');setSelection(box?target:null);setTextBox(null);
     if(!box){notify(t('notSelectable'));return false;}
     const back=box&&moveBack(box,doc,grip());
-    if(!back)return;
+    if(!back)return true;
     const along=new Set(withFills(doc.operations,target));
     commit({...doc,operations:doc.operations.map((item,i)=>along.has(i)?transformedOperation(item,[1,0,0,1,back.x,back.y],doc):item)});notify(t('broughtBack'));
     return true;
@@ -1457,7 +1487,7 @@ export default function App() {
           {grid && <div className="grid-overlay" style={{ backgroundSize: `${20 * zoom / 100}px ${20 * zoom / 100}px` }}/>}
           <canvas ref={preview} className={`drawing input-canvas tool-${tool}`} width={pixelWidth} height={pixelHeight} aria-label="Drawing surface" onMouseDown={event=>{if(tool==='text')event.preventDefault();/* the text field that just opened keeps the focus */}} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={() => { gesture.current = null; objectDrag.current=null;setTransient(null);previewGesture(); }}/>
           {selectedBounds&&<div className="selection-outline" style={{left:selectedBounds.x*zoom/100,top:selectedBounds.y*zoom/100,width:selectedBounds.width*zoom/100,height:selectedBounds.height*zoom/100}}>{selectionHandles.map(({ handle, at }) => <i key={typeof handle === 'string' ? handle : `${handle.x},${handle.y}`} style={{ left: (at.x - selectedBounds.x) * zoom / 100, top: (at.y - selectedBounds.y) * zoom / 100 }}/>)}</div>}
-          {textBox&&<div className="inline-text-editor" style={{left:Math.min(textBox.at.x*zoom/100,Math.max(0,doc.width*zoom/100-250)),top:textBox.at.y*zoom/100}}><textarea autoFocus aria-label={t('textInput')} placeholder={t('textInput')} maxLength={2000} rows={3} value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void applyText();}}} style={{fontFamily:textFont,fontWeight:textBold?'bold':'normal',fontSize:Math.max(14,size*zoom/100),color,background:isPale(color)?'#3a3a42':'#ffffff',caretColor:'currentColor'}}/><div><button onClick={() => void applyText()}><CheckCheck size={14}/>{t('textDone')}</button><button onClick={()=>setTextBox(null)}>{t('cancel')}</button></div></div>}
+          {textBox&&<div className="inline-text-editor" style={{left:Math.min(textBox.at.x*zoom/100,Math.max(0,doc.width*zoom/100-250)),top:textBox.at.y*zoom/100}}><textarea autoFocus aria-label={t('textInput')} placeholder={t('textInput')} maxLength={2000} rows={3} value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void placeText();}}} style={{fontFamily:textFont,fontWeight:textBold?'bold':'normal',fontSize:Math.max(14,size*zoom/100),color,background:isPale(color)?'#3a3a42':'#ffffff',caretColor:'currentColor'}}/><div><button onClick={() => void placeText()}><CheckCheck size={14}/>{t('textDone')}</button><button onClick={()=>setTextBox(null)}>{t('cancel')}</button></div></div>}
           <span className="canvas-corner"/>
         </div><div className="canvas-caption">{doc.width} × {doc.height} <span>PX</span></div></div></div>
         <div className="workspace-tip">{tool === 'text' ? t('textHint') : tool === 'crop' ? t('cropHint') : t('help')}</div>
