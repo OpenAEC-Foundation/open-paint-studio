@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "openaec-paint-studio"
-version = "2026.53.0"
+version = "2026.53.1"
 dependencies = [
  "base64 0.22.1",
  "glib",
