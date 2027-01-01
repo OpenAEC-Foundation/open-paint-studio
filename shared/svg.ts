@@ -1,13 +1,16 @@
 import { embeddedImage, isDot, type Operation, type PaintDocument } from './document.js';
 // Characters XML does not know make the whole file unreadable.
 const xml=(value:string)=>value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]!));
+// The canvas draws text from its top, an SVG from its baseline, and not every program knows another baseline. How far that is
+// below the top depends on the font: .74 to .78 of the size in the fonts browsers use for the three families, .76 in DejaVu.
+const baseline=.76;
 function element(op:Operation,doc:PaintDocument,erase=false):string {
   const transform=op.transform?` transform="matrix(${op.transform.join(' ')})"`:'';
   const image=embeddedImage(op,doc);
   if(image)return `<image x="${image.x}" y="${image.y}" width="${image.width}" height="${image.height}" preserveAspectRatio="none" href="${xml(image.data)}"${transform}/>`;
   if(op.type==='fill'||op.type==='image')throw new Error('Fix the fills (fixFills) before SVG export');
   const color=erase?'black':op.color, style=`${transform} opacity="${op.opacity}" stroke-linecap="round" stroke-linejoin="round"`;
-  if(op.type==='text')return `<text${style} fill="${color}" font-family="${op.fontFamily||'sans-serif'}" font-weight="${op.bold?'bold':'normal'}" font-size="${op.size}" dominant-baseline="text-before-edge">${op.text.split('\n').map((line,i)=>`<tspan x="${op.at.x}" y="${op.at.y+i*op.size*1.3}">${xml(line)}</tspan>`).join('')}</text>`;
+  if(op.type==='text')return `<text${style} fill="${color}" font-family="${op.fontFamily||'sans-serif'}" font-weight="${op.bold?'bold':'normal'}" font-size="${op.size}">${op.text.split('\n').map((line,i)=>`<tspan x="${op.at.x}" y="${op.at.y+(i*1.3+baseline)*op.size}">${xml(line)}</tspan>`).join('')}</text>`;
   if('points' in op) {
     if(isDot(op.points))return `<circle cx="${op.points[0].x}" cy="${op.points[0].y}" r="${op.size/2}" fill="${color}"${style}/>`;
     let d=`M ${op.points[0].x} ${op.points[0].y}`;
