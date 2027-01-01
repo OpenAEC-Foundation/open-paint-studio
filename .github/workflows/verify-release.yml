@@ -1,0 +1,204 @@
+name: Verify the published release
+# Checks the files people download, after publication: release.yml checks its own build output, this checks the release.
+# Read-only: it uses no signing secrets, checks out no code and changes nothing.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to check, for example v2026.53.0 (empty for the latest release)
+        required: false
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: verify-release-${{ github.event.release.tag_name || inputs.tag || 'latest' }}
+defaults:
+  run:
+    shell: bash
+# GH_TOKEN is set only on the steps that call gh, so the installer that the Windows job runs does not inherit it.
+env:
+  GH_REPO: ${{ github.repository }}
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Find the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$REQUESTED_TAG"
+          if [ -z "$tag" ]; then tag="$(gh release view --json tagName --jq .tagName)"; fi
+          [[ "$tag" =~ ^v[0-9]{4}\.[0-9]{1,2}\.[0-9]+$ ]] || { echo 'The tag is not a release tag like v2026.53.0'; exit 1; }
+          gh release view "$tag" --json tagName,isDraft,publishedAt,assets --jq '"\(.tagName) draft=\(.isDraft) published=\(.publishedAt)", (.assets[] | "\(.name) \(.digest)")'
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Published release $tag"
+            echo
+            echo "[$tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag), checked as downloaded. One table per platform follows."
+          } >> "$GITHUB_STEP_SUMMARY"
+  linux:
+    name: Linux packages and checksums
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - name: Download the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Everything SHA256SUMS lists, so the checksums cover the Windows and macOS installers too.
+          gh release download "$TAG" --dir release --pattern '*.deb' --pattern '*.AppImage' --pattern '*.exe' --pattern '*.dmg' --pattern '*.asc' --pattern SHA256SUMS
+          ls -l release
+      - name: Check the OpenPGP signatures and checksums
+        env:
+          # Pinned here on purpose: the key is downloaded from the same release, so the release cannot vouch for it.
+          RELEASE_KEY_FINGERPRINT: 13F6D414ADEE4ED4CD09AC60601D86C93C504D29
+        run: |
+          set -euo pipefail
+          cd release
+          failed=0
+          printf '### Linux packages and checksums\n\nRelease key `%s`\n\n| Check | Result |\n| --- | --- |\n' "$RELEASE_KEY_FINGERPRINT" >> "$GITHUB_STEP_SUMMARY"
+          check() { # $1 description, rest: command; every check runs, so the summary is complete
+            local what="$1" result=OK output; shift
+            output="$("$@" 2>&1)" || { result='**FAILED**'; failed=1; }
+            printf '%s\n%s: %s\n' "$output" "$what" "$result"
+            printf '| %s | %s |\n' "$what" "$result" >> "$GITHUB_STEP_SUMMARY"
+          }
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "$GNUPGHOME"' EXIT
+          import_key() {
+            gpg --batch --import OpenAEC-release-key.asc && gpg --batch --fingerprint "$RELEASE_KEY_FINGERPRINT"
+          }
+          signed() { # a good signature by the pinned key; VALIDSIG ends with the primary key, also when a subkey signed
+            local status
+            status="$(gpg --batch --status-fd 1 --verify "$1.asc" "$1")" || return 1
+            printf '%s\n' "$status"
+            grep -q '^\[GNUPG:\] GOODSIG ' <<< "$status" && awk '$2 == "VALIDSIG" { print $NF }' <<< "$status" | grep -x "$RELEASE_KEY_FINGERPRINT" > /dev/null
+          }
+          one_of_each() { # exactly one installer per platform, each in SHA256SUMS
+            local pattern files
+            for pattern in '*_amd64.deb' '*_amd64.AppImage' '*_x64-setup.exe' '*_universal.dmg'; do
+              files="$(compgen -G "$pattern")" && [ "$(wc -l <<< "$files")" -eq 1 ] || { echo "Expected one $pattern"; return 1; }
+            done
+            for file in *.deb *.AppImage *.exe *.dmg; do
+              awk '{ sub(/^\*/, "", $2); print $2 }' SHA256SUMS | grep -xF -- "$file" > /dev/null || { echo "$file is not in SHA256SUMS"; return 1; }
+            done
+          }
+          check 'The release key is the pinned key' import_key
+          check '`SHA256SUMS` is signed' signed SHA256SUMS
+          check 'One installer per platform, all listed in `SHA256SUMS`' one_of_each
+          check 'All files match `SHA256SUMS`' sha256sum --check --strict SHA256SUMS
+          for file in *.deb *.AppImage; do check "\`$file\` is signed" signed "$file"; done
+          exit "$failed"
+  windows:
+    name: Windows installer
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - name: Download the published installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --dir release --pattern '*-setup.exe'
+      - name: Check the Windows signatures
+        shell: pwsh
+        env:
+          # The same variable and default as in release.yml.
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER || 'Impertio Studio B.V.' }}
+        run: |
+          $publisher = $env:WINDOWS_PUBLISHER
+          if (-not $publisher) { throw 'WINDOWS_PUBLISHER is empty' }
+          # The same function as in release.yml; tests/verify-release-workflow.test.ts keeps the two equal.
+          function Assert-Signature([string] $Path, [string] $Publisher) {
+            $name = Split-Path $Path -Leaf
+            $sig = Get-AuthenticodeSignature -LiteralPath $Path
+            $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+            $stamp = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+            Write-Output "${name}: $($sig.Status), signed by '$signer' ($($sig.SignerCertificate.Subject)), timestamp by '$stamp'"
+            if ($sig.Status -ne 'Valid') { throw "$name is not signed" }
+            if (-not $stamp) { throw "$name has no timestamp" }
+            if ($signer -cne $Publisher) { throw "$name is signed by '$signer', not by '$Publisher'" }
+          }
+          $script:failed = $false
+          function Add-Summary([string] $Line) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Line -Encoding utf8 }
+          function Test-File([string] $Path, [string] $Publisher) {
+            $name = Split-Path $Path -Leaf
+            try {
+              if (-not (Test-Path -LiteralPath $Path)) { throw "$name is missing" }
+              Assert-Signature $Path $Publisher | Out-Host
+              Add-Summary "| ``$name`` | $Publisher | OK, with timestamp |"
+            } catch {
+              $script:failed = $true
+              Write-Host "::error::$($_.Exception.Message)"
+              Add-Summary "| ``$name`` | $Publisher | **FAILED**: $($_.Exception.Message) |"
+            }
+          }
+          Add-Summary "### Windows installer`n`n| File | Expected publisher | Result |`n| --- | --- | --- |"
+          $setup = @(Get-ChildItem 'release/*-setup.exe')
+          if ($setup.Count -ne 1) { Add-Summary '| `*-setup.exe` | | **FAILED**: expected one installer |'; throw "Expected one installer, found $($setup.Count)" }
+          Test-File $setup[0].FullName $publisher
+          # Never run an installer that fails its own check.
+          if ($script:failed) { throw 'The installer is not signed as expected' }
+          # Install silently and check what users get.
+          $install = Start-Process -FilePath $setup[0].FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { Add-Summary "| Silent installation | | **FAILED**: exit code $($install.ExitCode) |"; throw "The installer ended with exit code $($install.ExitCode)" }
+          $location = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenAEC Paint Studio' -ErrorAction SilentlyContinue).InstallLocation
+          $dir = if ($location) { $location.Trim('"') } else { Join-Path $env:LOCALAPPDATA 'OpenAEC Paint Studio' }
+          Test-File (Join-Path $dir 'openaec-paint-studio.exe') $publisher
+          Test-File (Join-Path $dir 'uninstall.exe') $publisher
+          # The WebView2 loader is Microsoft's own signed file.
+          Test-File (Join-Path $dir 'WebView2Loader.dll') 'Microsoft Corporation'
+          if ($script:failed) { throw 'Not every installed file is signed as expected' }
+  macos:
+    name: macOS disk image
+    needs: release
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - name: Download the published disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --dir release --pattern '*.dmg'
+      - name: Check the macOS signature and notarization
+        run: |
+          set -euo pipefail
+          failed=0
+          printf '### macOS disk image\n\n| Check | Result |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          check() { # $1 description, rest: command; every check runs, so the summary is complete
+            local what="$1" result=OK output; shift
+            output="$("$@" 2>&1)" || { result='**FAILED**'; failed=1; }
+            printf '%s\n%s: %s\n' "$output" "$what" "$result"
+            printf '| %s | %s |\n' "$what" "$result" >> "$GITHUB_STEP_SUMMARY"
+          }
+          gatekeeper() { # accepted alone is not enough: Gatekeeper must name a notarized Developer ID
+            local output
+            output="$(spctl --assess --type execute --verbose=4 "$1" 2>&1)" || { echo "$output"; return 1; }
+            echo "$output"
+            grep -qx 'source=Notarized Developer ID' <<< "$output"
+          }
+          mount="$(mktemp -d)"
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
+          one_image() { [ "$(find release -name '*_universal.dmg' | wc -l)" -eq 1 ] && hdiutil attach -nobrowse -readonly -mountpoint "$mount" release/*_universal.dmg; }
+          check 'One universal disk image, which opens' one_image
+          app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app" || { echo '| The disk image holds an app | **FAILED** |' >> "$GITHUB_STEP_SUMMARY"; echo 'No app in the disk image'; exit 1; }
+          check 'Signature of the app (`codesign --verify --deep --strict`)' codesign --verify --deep --strict --verbose=2 "$app"
+          check 'Gatekeeper accepts a notarized Developer ID (`spctl`)' gatekeeper "$app"
+          check 'Notarization ticket is stapled (`stapler validate`)' xcrun stapler validate "$app"
+          exit "$failed"

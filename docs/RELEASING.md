@@ -14,6 +14,7 @@ Versions follow `YYYY.WW.N`: the ISO year and week of the release, then a patch 
 2. Commit, then push the tag: `git tag v2026.43.2 && git push origin v2026.43.2`.
 3. `.github/workflows/release.yml` checks that the tag matches every version file, runs the tests and creates the draft release **OpenAEC Paint Studio v2026.43.2**. It uploads the Windows NSIS installer (current user), the universal macOS DMG, the Linux DEB and AppImage with their OpenPGP signatures (`.asc`), `SHA256SUMS` with `SHA256SUMS.asc`, and the public release key `OpenAEC-release-key.asc`.
 4. Write the release notes in the draft and publish it. The release stays a draft until someone publishes it.
+5. Publishing starts `.github/workflows/verify-release.yml`, which checks the published downloads (see [Checking the published downloads](#checking-the-published-downloads)). Record the run in the release issue.
 
 To build a tag again, for example after a failed job, run **Release** by hand with that tag: `gh workflow run release.yml -f tag=v2026.43.2`. It reuses the draft and replaces its assets, so the tag never moves.
 
@@ -62,6 +63,21 @@ gpg --fingerprint 13F6D414ADEE4ED4CD09AC60601D86C93C504D29
 gpg --verify OpenAEC-Paint-Studio_<version>_amd64.deb.asc OpenAEC-Paint-Studio_<version>_amd64.deb
 gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+### Checking the published downloads
+
+`release.yml` checks its own build output before the upload. `.github/workflows/verify-release.yml` downloads the files from the published release, as a user would, and checks those. It starts when a release is published, but only if the release's tag contains this workflow file; check older releases by hand. To run it by hand, for the latest release or for a given tag:
+
+```sh
+gh workflow run verify-release.yml
+gh workflow run verify-release.yml -f tag=v2026.53.0
+```
+
+- Windows: the installer, and after a silent installation the app, `uninstall.exe` and `WebView2Loader.dll`, with the same rules as in the release workflow (valid, timestamp, publisher `WINDOWS_PUBLISHER`). An installer that fails its own check is not run.
+- macOS: the app in the DMG with `codesign --verify --deep --strict`, Gatekeeper (`spctl` must name a notarized Developer ID) and `stapler validate`.
+- Linux: `SHA256SUMS.asc`, `.deb.asc` and `.AppImage.asc` against the fingerprint above, which is fixed in the workflow because the public key comes from the same release. All four installers must be in `SHA256SUMS` and match it.
+
+The summary page of the run shows one table per platform. The workflow has read-only access and uses no signing secrets. It fails on releases from before v2026.52.0, which have no signed `SHA256SUMS`. `tests/verify-release-workflow.test.ts` guards it and runs the Linux check on a release made with throwaway keys. Change the fingerprint there and here when the organisation replaces the release key.
 
 ### Snap
 
