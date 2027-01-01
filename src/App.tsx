@@ -15,11 +15,11 @@ import RibbonTab from './components/ribbon/RibbonTab';
 import RibbonMenu from './components/ribbon/RibbonMenu';
 import { documentSchema, withIds, newDocument, drawOperation, type PaintDocument, type Operation, type Point } from '../shared/document';
 import { renderDocument } from './render';
-import { onDraftsCleared, baseName, chooseFiles, choosePath, disk, readFrom, withPath, fileName, restoreDrafts, saveDrafts, releaseDrafts, fingerprint, type OpenTabs, saveFile, isDesktop, readSetting, writeSetting } from './storage';
+import { onDraftsCleared, askSavePath, baseName, chooseFiles, choosePath, disk, readFrom, withPath, fileName, restoreDrafts, saveDrafts, releaseDrafts, fingerprint, type OpenTabs, saveFile, isDesktop, readSetting, writeSetting } from './storage';
 import { labels, type Label } from './labels';
 import { helpTexts } from './helpTexts';
 import { follow, handlesOf, isAttached, onTop, operationBounds, moveBack, moveEnd, moveInView, reshape, scaleInView, transformPoint, type Handle, transformedOperation, visibleBounds, withFills, type Matrix, type Bounds } from '../shared/geometry';
-import { fixFills, recolorFill } from './documentCommands';
+import { fixFills, flatten, recolorFill } from './documentCommands';
 import { documentSvg } from '../shared/svg';
 import type { Adjustments } from '../shared/adjustments';
 import { decodeFile, bytesToDataUrl, supportedFormats, imageFileAccept } from './images';
@@ -266,25 +266,39 @@ export default function App() {
   }, [add, commit, fail]);
   /** The text the person placed (Place, Ctrl+Enter) goes in through draw.shapes, or object.update for a text it changes:
    * the same object, selection and step to undo as applyText gives. What those do not take, such as a size above 200, as before. */
-  const placing = useRef<string | null>(null);
+  const placing = useRef<{ id: string; object?: string } | null>(null);
   async function placeText() {
     const typed = typedText();
     if (!typed) return;
     const { index, op, edits } = typed, look = { text: op.text, color: op.color, size: op.size, opacity: op.opacity, font: op.fontFamily, bold: op.bold };
     const [id, params]: [string, Params] = index < 0 ? ['draw.shapes', { shapes: [{ kind: 'text', at: op.at, ...look }] }] : ['object.update', { index, ...look }];
     try { if (index >= 0 && !edits) throw new Error('not a text'); checkParams(id, params); } catch { await applyText(); return; }
+    const { textBox: open, tabId: tab } = live.current;
     live.current = { ...live.current, textBox: null }; setTextBox(null);
     // As applyText: at once, busy only while a drawing without vectors becomes one image again.
     const vector = live.current.doc.retainVectors;
     if (!vector) startBusy();
-    placing.current = id;
+    placing.current = { id, object: 'id' in op ? op.id : undefined };
     try {
       await execute(id, params);
       if (index < 0 && vector) setSelection(live.current.doc.operations.length - 1);
     } catch (error) {
-      if (error instanceof Told) tell(error.message, true, error.about);
-      else if (!(error instanceof ChangedMeanwhile) && !(error instanceof NotNow)) fail(error);
+      // Typed text is never lost: back in its field, or, when another drawing is in front now, in its own drawing.
+      if (!vector) setBusy(false);
+      await keepText(tab, open!, op, error);
     } finally { placing.current = null; if (!vector) setBusy(false); }
+  }
+  async function keepText(tab: string, open: NonNullable<typeof textBox>, op: Extract<Operation, { type: 'text' }>, error: unknown) {
+    const there = allTabs().find(item => item.id === tab);
+    if (live.current.tabId === tab || !there) {
+      if (live.current.tabId !== tab) return notify(t('textGone'));
+      live.current = { ...live.current, textBox: open, text: op.text }; setText(op.text); setTextBox(open);
+      const why = error instanceof ChangedMeanwhile || error instanceof NotNow ? '' : ` ${error instanceof Error ? error.message : String(error)}`;
+      notify(`${t('textBack')}${why}`); return;
+    }
+    const { doc: base } = there, at = 'id' in op ? base.operations.findIndex(item => item.id === op.id && item.type === 'text') : -1;
+    const { id: _, ...fresh } = op, raw = { ...base, operations: at >= 0 ? base.operations.map((item, i) => i === at ? op : item) : [...base.operations, fresh] };
+    try { if (finish(tab, base, await flatten(raw, renderDocument))) notify(`${t('textPlacedThere')} ${titleOf(there)}`); } catch (error) { fail(error); }
   }
   /** Before something that works on the whole drawing: what the user already typed and filled belongs to it. */
   const prepare = useCallback(async () => {
@@ -608,10 +622,17 @@ export default function App() {
     } catch (error) { throw new Error(`docs_weigert: ${hostErrorMessage(error)}`); }
     finally { setBusy(false); }
   };
-  /** The person's export: file.export with only a name, so that the window asks where (context, write). */
+  /**
+   * The person's export. In the desktop app the save window comes first, outside the turn of the session, so an assistant
+   * never waits for the person's answer; then file.export writes the drawing as it is then. In the browser file.export gets
+   * only a name, and the download is the browser's (context, write).
+   */
   const exportAs = async (format: DocsFormat | 'ifcxb') => {
     if (live.current.busy || twice(format)) return;
-    await command('file.export', { path: `${fileName(live.current.doc.name)}.${format === 'jpeg' ? 'jpg' : format}`, format });
+    const extension = format === 'jpeg' ? 'jpg' : format, name = `${fileName(live.current.doc.name)}.${extension}`;
+    let path: string | null = name;
+    if (isDesktop()) try { path = await askSavePath(name, extension); } catch (error) { fail(error); return; }
+    if (path) await command('file.export', { path, format });
   };
   const exportPng = () => exportAs('png');
   /** What the session says, in the language of the app. */
@@ -685,10 +706,17 @@ export default function App() {
       if (id === 'file.export' && !byAssistant) try { return (await apply(id, params, (await prepare()).base, context(true))).value ?? null; } finally { setBusy(false); }
       if (!changesDrawing(id)) return (await apply(id, params, live.current.doc, context(!byAssistant))).value ?? null;
       // As before: the background and Clear go in at once; the rest after the text being typed and the fills that are coming.
-      const placed = !byAssistant && placing.current === id; placing.current = null;
+      // The person's placed text: at once, and on the object it was opened on, also when an assistant moved it in the list meanwhile.
+      const placed = !byAssistant && placing.current?.id === id, object = placed ? placing.current?.object : undefined;
+      if (placed) placing.current = null;
       const direct = atOnce.has(id) || placed;
       try {
         const { id: tab, base } = direct ? { id: live.current.tabId, base: live.current.doc } : await prepare();
+        if (object) {
+          const at = base.operations.findIndex(item => item.id === object && item.type === 'text');
+          if (at < 0) throw new Error('The text that was changed is gone.');
+          params = { ...params, index: at };
+        }
         const { doc: next, value } = await apply(id, params, base, context(!byAssistant));
         const keepsSelection = placed || id === 'canvas.background' || (id === 'canvas.keepObjects' && params.keep === true);
         if (next && !(byAssistant ? asAgent(() => finish(tab, base, next)) : finish(tab, base, next))) throw new ChangedMeanwhile();

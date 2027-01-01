@@ -3,6 +3,8 @@
 // projects (file.open with kind project). The person notices nothing; an assistant gets the same command, or a clear no.
 import { test, expect, type Page } from '@playwright/test';
 import { createCanvas } from '@napi-rs/canvas';
+import { drawingIfcx } from '../../shared/ifcx';
+import { newDocument, type Operation } from '../../shared/document';
 
 const saved = (page: Page) => expect(page.getByText('Concept opgeslagen op dit apparaat', { exact: true })).toBeVisible();
 const items = (page: Page) => page.locator('.history-item');
@@ -17,7 +19,11 @@ const folder = 'C:\\Bedrijf\\Voorbeeldbouw\\huisstijl';
 const style = { dir: folder, summary: { origin: 'map', host: '', tradeName: 'Voorbeeldbouw B.V.', brand: 'voorbeeldbouw', tagline: null, view: '', colors: [], fonts: {}, logo: `${folder}\\logo.png`, stationery: [], drawingFrames: 0, warnings: [], updated: null, skipped: [] } };
 
 type Call = { command: string; args: Record<string, unknown> };
-type Mock = { calls: Call[]; handlers: Record<string, number>; style: unknown; logo: string };
+type Mock = {
+  calls: Call[]; handlers: Record<string, number>; style: unknown; logo: string; written: string[];
+  /** The save window and the reading of a file wait until the test answers them. */
+  answerSave?: (path: string | null) => void; answerRead?: (base64: string) => void;
+};
 /** The desktop app with a house style, and the link for assistants answered in the page itself (as in agent.spec.ts). */
 async function desktop(page: Page, withStyle = true) {
   await page.addInitScript((state: Mock) => {
@@ -26,9 +32,12 @@ async function desktop(page: Page, withStyle = true) {
     Object.assign(window, { agentMock: mock, agentCallbacks: callbacks });
     Object.assign(window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }, __TAURI_INTERNALS__: { metadata: { currentWindow: { label: 'main' } },
       transformCallback: (callback: (event: unknown) => void) => { const id = next++; callbacks[id] = callback; return id; },
-      invoke: async (command: string, args: Record<string, unknown> = {}) => {
+      invoke: async (command: string, args: Record<string, unknown> = {}, options?: { headers?: Record<string, string> }) => {
         mock.calls.push({ command, args });
         switch (command) {
+          case 'plugin:dialog|save': return new Promise(resolve => { mock.answerSave = path => { mock.answerSave = undefined; resolve(path); }; });
+          case 'plugin:fs|write_file': mock.written.push(decodeURIComponent(options!.headers!.path)); return null;
+          case 'host_read': return new Promise(resolve => { mock.answerRead = base64 => { mock.answerRead = undefined; resolve(base64); }; });
           case 'plugin:event|listen': mock.handlers[args.event as string] = args.handler as number; return next++;
           case 'agent_info': return { settings: { allow: true, whenAppClosed: 'launch', readFolder: '', writeFolder: '' }, launcher: false, connect: 'paint-cli connect', json: '{"mcpServers": {}}' };
           case 'huisstijl_status': return mock.style;
@@ -36,18 +45,24 @@ async function desktop(page: Page, withStyle = true) {
           default: return null;
         }
       } } });
-  }, { calls: [], handlers: {}, style: withStyle ? style : null, logo });
+  }, { calls: [], handlers: {}, style: withStyle ? style : null, logo, written: [] });
   await page.goto('/'); await saved(page);
   await expect.poll(() => page.evaluate(() => (window as unknown as { agentMock: Mock }).agentMock.calls.some(call => call.command === 'agent_start'))).toBe(true);
 }
+const mock = <T>(page: Page, look: (state: Mock) => T) => page.evaluate(`(${look.toString()})(window.agentMock)`) as Promise<T>;
 let tickets = 0;
-/** An assistant gives a command, as the backend sends it, and gets its answer. */
-async function ask(page: Page, command: string, params: Record<string, unknown> = {}) {
+/** An assistant gives a command, as the backend sends it. */
+async function send(page: Page, command: string, params: Record<string, unknown> = {}) {
   const ticket = ++tickets;
   await page.evaluate(([ticket, command, params]) => {
     const { agentMock, agentCallbacks } = window as unknown as { agentMock: Mock; agentCallbacks: Record<number, (event: unknown) => void> };
     agentCallbacks[agentMock.handlers['agent-command']]({ event: 'agent-command', id: 1, payload: { ticket, command, params } });
   }, [ticket, command, params] as const);
+  return ticket;
+}
+/** An assistant gives a command and gets its answer. */
+const ask = async (page: Page, command: string, params: Record<string, unknown> = {}) => reply(page, await send(page, command, params));
+async function reply(page: Page, ticket: number) {
   const replies = () => page.evaluate(() => (window as unknown as { agentMock: Mock }).agentMock.calls.filter(call => call.command === 'agent_reply').map(call => call.args));
   await expect.poll(async () => (await replies()).some(args => args.ticket === ticket)).toBe(true);
   return (await replies()).find(args => args.ticket === ticket) as { ticket: number; ok: unknown; error: string | null };
@@ -103,13 +118,40 @@ test.describe('desktop app', () => {
     await expect(tabs(page)).toHaveCount(2); await expect(items(page)).toHaveCount(1);
   });
 
-  test('the export of the person asks where in the save window, as before; cancelled, nothing is said', async ({ page }) => {
+  test('the export of the person asks where in the save window first: an assistant gets its answer meanwhile, then the file is written', async ({ page }) => {
     await desktop(page); await line(page, 100);
-    await page.locator('.home-ribbon summary').filter({ hasText: 'Exporteren' }).click(); await page.getByRole('button', { name: 'JPEG', exact: true }).click();
-    const asked = () => page.evaluate(() => (window as unknown as { agentMock: Mock }).agentMock.calls.filter(call => call.command === 'plugin:dialog|save').map(call => call.args.options));
+    const exportAs = async (name: string) => { await page.locator('.home-ribbon summary').filter({ hasText: 'Exporteren' }).click(); await page.getByRole('button', { name, exact: true }).click(); };
+    const asked = () => mock(page, state => state.calls.filter(call => call.command === 'plugin:dialog|save').map(call => call.args.options));
+    await exportAs('JPEG');
     await expect.poll(asked).toEqual([expect.objectContaining({ defaultPath: 'Untitled.jpg', filters: [{ name: 'JPG', extensions: ['jpg'] }] })]);
-    await page.waitForTimeout(300); await expect(page.locator('.toast')).toHaveCount(0);
-    await expect(page.locator('.processing-indicator')).toHaveCount(0);
+    // The window is open: an assistant does not wait for the person's answer.
+    const started = Date.now(), answer = await ask(page, 'document.inspect');
+    expect(answer.error).toBeNull(); expect(Date.now() - started).toBeLessThan(4000);
+    expect((await ask(page, 'canvas.background', { color: '#ff0000' })).error).toBeNull();
+    await mock(page, state => state.answerSave!('C:\\Uit\\tekening.jpg'));
+    await expect.poll(() => mock(page, state => state.written)).toEqual(['C:\\Uit\\tekening.jpg']);
+    await page.waitForTimeout(300); await expect(page.locator('.toast')).toHaveCount(0); await expect(page.locator('.processing-indicator')).toHaveCount(0);
+    // Cancelled, nothing is said or written; a PNG says it is done.
+    await exportAs('PNG');  await expect.poll(() => mock(page, state => typeof state.answerSave)).toBe('function'); await mock(page, state => state.answerSave!(null));
+    await page.waitForTimeout(300); await expect(page.locator('.toast')).toHaveCount(0); expect(await mock(page, state => state.written.length)).toBe(1);
+    await page.waitForTimeout(600); // a second click within 800 ms of the first counts once, as ever
+    await exportAs('PNG'); await expect.poll(() => mock(page, state => typeof state.answerSave)).toBe('function'); await mock(page, state => state.answerSave!('C:\\Uit\\tekening.png'));
+    await expect(page.locator('.toast')).toContainText('PNG geëxporteerd'); expect(await mock(page, state => state.written.at(-1))).toBe('C:\\Uit\\tekening.png');
+  });
+
+  test('a text placed while an assistant opens a drawing stays in the drawing it was typed in', async ({ page }) => {
+    await desktop(page);
+    // An assistant opens a file; reading it waits, and the person's text waits for the assistant's turn.
+    const opening = await send(page, 'file.open', { path: 'C:\\Tekeningen\\plan.ifcx' });
+    await expect.poll(() => mock(page, state => typeof state.answerRead)).toBe('function');
+    await type(page, { x: 60, y: 60 }, 'Keuken'); await page.getByRole('button', { name: 'Tekst toepassen', exact: true }).click();
+    await expect(textField(page)).toHaveCount(0);
+    const file = Buffer.from(JSON.stringify(drawingIfcx(newDocument(400, 300, 'Plan'), `data:image/png;base64,${createCanvas(400, 300).toBuffer('image/png').toString('base64')}`))).toString('base64');
+    await page.evaluate(([base64]) => (window as unknown as { agentMock: Mock }).agentMock.answerRead!(base64), [file]);
+    await expect(tabs(page)).toHaveCount(2);
+    expect((await reply(page, opening)).error).toBeNull();
+    await expect(tabs(page).last()).toContainText('plan.ifcx'); await expect(items(page)).toHaveCount(0);
+    await tabs(page).first().locator('.tab-select').click(); await expect(items(page)).toHaveCount(1); await expect(items(page).first()).toContainText('Tekst');
   });
 
   test('file.open with kind project takes only an .ifcx or .ifcxb', async ({ page }) => {
@@ -145,6 +187,20 @@ test('without vectors a placed text becomes part of the one image, as before', a
   await expect(textField(page)).toHaveCount(0);
   await expect(items(page)).toHaveCount(1); await expect(items(page).first()).toContainText('Afbeelding');
   await expect(page.locator('.processing-indicator')).toHaveCount(0);
+});
+
+test('a text that cannot go in comes back in its field, and the person hears why: nothing typed is lost', async ({ page }) => {
+  // A drawing with as many objects as a drawing may hold: before, the text was gone with an error.
+  const full = newDocument(400, 300, 'Vol');
+  full.operations = Array.from({ length: 2000 }, (_, n): Operation => ({ type: 'line', from: { x: n % 400, y: 0 }, to: { x: n % 400, y: 5 }, color: '#000000', size: 1, opacity: 1, filled: false }));
+  await page.goto('/'); await saved(page);
+  await page.locator('input[type=file][accept^="image/"]').setInputFiles({ name: 'vol.ifcx', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(drawingIfcx(full, `data:image/png;base64,${createCanvas(400, 300).toBuffer('image/png').toString('base64')}`))) });
+  await page.locator('dialog[open] .primary').click();
+  await expect(page.locator('.history-item').first()).toBeVisible();
+  await type(page, { x: 60, y: 160 }, 'Peil'); await textField(page).press('Control+Enter');
+  await expect(page.locator('.toast')).toContainText('De tekst is niet geplaatst; hij staat weer in zijn tekstveld.'); await expect(page.locator('.toast')).toContainText('at most 2000 objects');
+  await expect(textField(page)).toHaveValue('Peil');
+  expect(await page.evaluate(() => (window as unknown as { __OPDS_APP__: { run(name: string): Promise<{ lagen: number }> } }).__OPDS_APP__.run('paint_stand').then(stand => stand.lagen))).toBe(2000);
 });
 
 test('a text that is left empty places nothing', async ({ page }) => {

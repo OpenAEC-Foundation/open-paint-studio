@@ -187,12 +187,17 @@ export function writeSetting(key: string, value: string) {
 const workFolder = () => (window as { __PAINT_WORK_FOLDER__?: string }).__PAINT_WORK_FOLDER__;
 /** A name goes in the work folder; a path keeps its own. */
 export const placeFor = (name: string, folder = workFolder()) => folder && !/[/\\]/.test(name) ? `${folder.replace(/[/\\]$/, '')}/${name}` : name;
+/** The save window of the desktop app for a file of one kind, asked once; null when the person cancels. */
+export async function askSavePath(title: string, extension: string) {
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const name = `${fileName(title.replace(/\.[^.]*$/, ''))}.${extension}`;
+  return save({ defaultPath: placeFor(name), filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+}
 export async function saveFile(title: string, data: Blob, extension: string) {
   const name = `${fileName(title.replace(/\.[^.]*$/, ''))}.${extension}`;
   if (isDesktop()) {
-    const { save } = await import('@tauri-apps/plugin-dialog');
     const { writeFile } = await import('@tauri-apps/plugin-fs');
-    const path = await save({ defaultPath: placeFor(name), filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+    const path = await askSavePath(title, extension);
     if (!path) return false;
     await writeFile(path, new Uint8Array(await data.arrayBuffer()));
   } else {
