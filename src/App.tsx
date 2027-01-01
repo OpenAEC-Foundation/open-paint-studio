@@ -30,7 +30,7 @@ import { docsFormats, formatOf, nameFor, openFromDocs, canSaveVersion, saveVersi
 import { isPlatformBuild, publicAsset } from './supercloud/platform';
 import { OPENAEC_HOUSE_STYLE, OPENAEC_PALETTE, loadHouseStyle, rasteriseLogo, WATERMARK_OPACITY, type HouseStyle } from './huisstijl';
 import HuisstijlDialog from './components/HuisstijlDialog';
-import { apply, type Context, type Params } from './module/commands';
+import { apply, notOfKind, type Context, type Params } from './module/commands';
 import { execute, NotNow, onCommand, Told, type About, type By } from './openaec-kit/session';
 import { aboutLabels, atOnce, ChangedMeanwhile, changesDrawing, startPaintSession, type Bridge } from './paintSession';
 import { inApp, readBytes, saveDocument } from './openaec-kit/file';
@@ -1114,6 +1114,8 @@ export default function App() {
     setFileOpen(false);
     try { await pickFile(await chooseFiles('Paint Studio', extensions) ?? undefined); } catch (error) { fail(error); }
   }
+  /** Only projects: .ifcx and .ifcxb (file.open with kind project). */
+  function chooseProject() { if (isDesktop()) void chooseOnDisk(['ifcx', 'ifcxb']); else projectInput.current?.click(); setFileOpen(false); }
   function chooseFile() { if (docsHost) void showDocsOpen(); else if (isDesktop()) void chooseOnDisk(imageFileAccept.split(',').filter(kind => kind.startsWith('.')).map(kind => kind.slice(1).trim())); else { input.current?.click(); setFileOpen(false); } }
   const actionNew = () => {
     const names = new Set(allTabs().map(tab => tab.doc.name)); let name = 'Untitled';
@@ -1223,8 +1225,10 @@ export default function App() {
       if (by === 'assistant') agentTabs.current.add(live.current.tabId);
     },
     'file.open': (params, by) => {
+      const wrong = typeof params.path === 'string' ? notOfKind(params.path, params.kind) : null;
+      if (wrong) throw new Error(wrong);
       if (by === 'assistant') return openForAssistant(params.path);
-      if (typeof params.path !== 'string') { chooseFile(); return; }
+      if (typeof params.path !== 'string') { if (params.kind === 'project') chooseProject(); else chooseFile(); return; }
       return readFrom(params.path).then(file => openFile(file));
     },
     'file.save': (params, by) => by === 'assistant' ? saveForAssistant(params, false) : save(false),
@@ -1436,7 +1440,7 @@ export default function App() {
       </>}
       {tab === 'view' && <><RibbonGroup label={t('zoom')}><Action icon={ZoomOut} label="−" onClick={() => void command('view.zoomOut')}/><Action icon={ZoomIn} label="+" onClick={() => void command('view.zoomIn')}/><Action icon={Scan} label={t('fit')} onClick={() => void command('view.fit')}/><Action icon={ImageIcon} label={t('actual')} onClick={() => void command('view.actualSize')}/></RibbonGroup><RibbonGroup label={t('canvas')}><Action icon={Grid2X2} label={t('grid')} onClick={() => void command('view.grid')} active={grid}/></RibbonGroup></>}
     </section>
-    <Drawer label={t('file')} open={fileOpen} close={() => setFileOpen(false)}><header><img src={publicAsset('app-icon.svg')} alt="Open Paint Studio"/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions" onClick={event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); }}><Action icon={FilePlus2} label={t('new')} onClick={() => void command('file.new')}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={() => void command('file.open')}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);}}/>}<Action icon={Save} label={t('save')} onClick={() => { void command('file.save'); setFileOpen(false); }}/>{(docsHost || isDesktop()) && <Action icon={Save} label={t('saveAs')} onClick={() => { setFileOpen(false); void command('file.saveAs'); }}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportAs('svg')}/><Action icon={Download} label="IFCX" onClick={()=>void exportAs('ifcx')}/><Action icon={Download} label="IFCXB" onClick={()=>void exportAs('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportAs('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportAs('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></Drawer>
+    <Drawer label={t('file')} open={fileOpen} close={() => setFileOpen(false)}><header><img src={publicAsset('app-icon.svg')} alt="Open Paint Studio"/><h2>Paint Studio</h2><button onClick={() => setFileOpen(false)} aria-label="Close">×</button></header><div className="file-actions" onClick={event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); }}><Action icon={FilePlus2} label={t('new')} onClick={() => void command('file.new')}/><Action icon={FolderOpen} label={docsHost ? t('docsOpen') : t('open')} onClick={() => void command('file.open')}/>{!docsHost && <Action icon={FolderOpen} label={t('openIfcx')} onClick={()=>{void command('file.open',{kind:'project'});}}/>}<Action icon={Save} label={t('save')} onClick={() => { void command('file.save'); setFileOpen(false); }}/>{(docsHost || isDesktop()) && <Action icon={Save} label={t('saveAs')} onClick={() => { setFileOpen(false); void command('file.saveAs'); }}/>}<Action icon={Download} label={t('export')} onClick={() => { void exportPng(); setFileOpen(false); }}/><Action icon={Download} label={t('exportSvg')} onClick={()=>void exportAs('svg')}/><Action icon={Download} label="IFCX" onClick={()=>void exportAs('ifcx')}/><Action icon={Download} label="IFCXB" onClick={()=>void exportAs('ifcxb')}/><Action icon={Download} label="JPEG" onClick={()=>void exportAs('jpeg')}/><Action icon={Download} label="WebP" onClick={()=>void exportAs('webp')}/></div><button className="wide-button" onClick={()=>void showFormats()}>{t('formats')}</button><p>IFCX · IFCXB · PNG · JPEG · TIFF · HEIC · PSD · SVG · …</p><p>{t('schemaVersion')} {schemaVersion}</p><small>{t('about')}</small></Drawer>
     <div className="document-bar"><div className="document-tabs" onWheel={event => { event.currentTarget.scrollLeft += event.deltaY; }} role="group" aria-label={t('openTabs')}>{shownTabs.map((tab, index) => {
       const front = tab.id === tabId, name = docsHost ? tab.docsFile?.file.name ?? tab.doc.name : titleOf(tab);
       return <div key={tab.id} ref={front ? frontTab : undefined} className={`document-tab ${front ? 'active' : ''}`} onMouseDown={event => { if (event.button === 1) event.preventDefault(); /* else the browser starts scrolling and there is no click */ }} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); closeTabButton(tab.id, event); } }}>

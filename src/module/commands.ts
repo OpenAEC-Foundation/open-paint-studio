@@ -298,6 +298,12 @@ const handlers: Record<string, Handler> = {
   },
 };
 
+/** file.open with a kind: why this path is not of that kind, or null. The window and paint-cli (headless.rs) say the same. */
+export function notOfKind(path: string, kind: unknown): string | null {
+  if (kind !== 'project' || /\.ifcxb?$/i.test(path)) return null;
+  return `file.open: kind is project, so path has to end in .ifcx or .ifcxb.`;
+}
+
 /** The commands this module carries out. The others are for the session (file.*, edit.*, document.select) or the window. */
 export const moduleCommands: ReadonlySet<string> = new Set(Object.keys(handlers));
 

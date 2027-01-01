@@ -27,12 +27,11 @@ src/components/TitleBar.tsx: () => void windowAction('close') # the window
 # App.tsx
 src/App.tsx: e => void pickFile(e.target.files?.[0]) # the file picked in Paint's own open window: file.open without a path opens that window
 src/App.tsx: event => { if ((event.target as HTMLElement).closest('button')) setFileOpen(false); } # closes the File panel once one of its buttons is used
-src/App.tsx: ()=>{if(isDesktop())void chooseOnDisk(['ifcx','ifcxb']);else projectInput.current?.click();setFileOpen(false);} # not yet: opening only projects needs file.open with a kind
 src/App.tsx: ()=>void showFormats() # shows which formats Paint opens
 src/App.tsx: e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void applyText();}} # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)
 src/App.tsx: () => void applyText() # not yet: the text typed on the canvas goes in with Paint's text tool, as a stroke does (draw.shapes is for assistants)
 src/App.tsx: () => { setToast(''); toastAction.run(); } # the button in a message gives the command the message is about: file.saveAs after a clash (saveAgain), file.open with the path for Show changes (reopen), file.reopen for Open again (closeTab)
 src/App.tsx: () => answer(false) # answers the question in Paint's own window
 src/App.tsx: () => answer(true) # answers the question in Paint's own window
-src/App.tsx: () => { if (docsHost) void pickDocsFile(docsHost, item.id); } # not yet: opens a file from Docs in the SuperCloud; file.open takes a path
-src/App.tsx: () => void openChosen() # not yet: opening only projects needs file.open with a kind
+src/App.tsx: () => { if (docsHost) void pickDocsFile(docsHost, item.id); } # picks a file in the Docs list of the SuperCloud workplace: that list is the open window of file.open there (chooseFile gives showDocsOpen), and a file of Docs has no path to give file.open
+src/App.tsx: () => void openChosen() # the Open button of the window with the details of a project: that window is part of file.open, as the open window of the system is (chooseFile or chooseProject, then pickFile)

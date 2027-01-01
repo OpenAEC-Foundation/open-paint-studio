@@ -158,6 +158,13 @@ struct Headless {
     roots: Option<Vec<PathBuf>>,
 }
 
+/// `file.open` with `kind: project` opens only an .ifcx or .ifcxb, as in the app (notOfKind in src/module/commands.ts).
+fn of_kind(id: &str, params: &Value) -> Result<(), String> {
+    let ("file.open", Some("project"), Some(path)) = (id, params["kind"].as_str(), params["path"].as_str()) else { return Ok(()) };
+    let extension = Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if matches!(extension.as_deref(), Some("ifcx" | "ifcxb")) { Ok(()) } else { Err("file.open: kind is project, so path has to end in .ifcx or .ifcxb.".into()) }
+}
+
 impl Headless {
     /// Before anything touches the disk. CONTINUE comes from the app, with the file the person had open.
     fn no_remote_paths(&self, id: &str, params: &Value) -> Result<(), String> {
@@ -176,6 +183,7 @@ impl Headless {
 impl Host for Headless {
     fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         self.no_remote_paths(id, params)?;
+        of_kind(id, params)?;
         let canvas: Map<String, Value> = params.as_object().into_iter().flatten().filter(|(name, _)| *name != "discard").map(|(name, value)| (name.clone(), value.clone())).collect();
         let saving = matches!(id, "file.save" | "file.saveAs");
         // A file gets a new picture when something changed, or when it is another file. Saved unchanged, the drawing is
@@ -404,6 +412,15 @@ mod tests {
         assert_eq!((&now["objects"], &now["width"]), (&json!(1), &json!(1200)));
         host.execute("file.new", &json!({})).unwrap();
         assert_eq!(inspect(&mut host)["width"], 1200);
+    }
+
+    #[test]
+    fn a_project_is_only_an_ifcx_or_ifcxb() {
+        let mut host = headless();
+        let error = host.execute("file.open", &json!({ "path": "photo.png", "kind": "project" })).unwrap_err();
+        assert_eq!(error, "file.open: kind is project, so path has to end in .ifcx or .ifcxb.");
+        assert!(of_kind("file.open", &json!({ "path": "C:/a/B.IFCXB", "kind": "project" })).is_ok());
+        assert!(of_kind("file.export", &json!({ "path": "a.png", "kind": "project" })).is_ok());
     }
 
     #[test]

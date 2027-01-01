@@ -14,7 +14,7 @@ import { projectText } from '../src/project.js';
 import { filterDocument, fixFills, flatten, transformDocument, type RenderedCanvas } from '../src/documentCommands.js';
 import { createSiteAppTools, type PaintHost } from '../src/siteAppTools.js';
 import { logoOperation, watermarkOperation } from '../src/module/logo.js';
-import { apply, checkParams, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, told, write, type Context, type ExportFormat } from '../src/module/commands.js';
+import { apply, checkParams, notOfKind, commands, create, currentDocument, moduleCommands, open, provide, run as runInFront, told, write, type Context, type ExportFormat } from '../src/module/commands.js';
 
 async function render(doc: PaintDocument) {
   const canvas = createCanvas(doc.width, doc.height); canvas.getContext('2d').drawImage(await loadImage(await renderPng(doc)), 0, 0);
@@ -302,6 +302,15 @@ test('image.logo: the logo of the house style as an image object of its own, bot
   await assert.rejects(apply('image.logo', {}, doc, { ...ctx, logo: async () => null }), /image\.logo: the house style has no logo/);
   await assert.rejects(apply('image.logo', {}, doc, ctx), /image\.logo: the house style cannot be read here, without a window/);
   await assert.rejects(apply('image.logo', { watermark: 'yes' }, doc, branded), /watermark/);
+});
+
+test('file.open with kind project takes only an .ifcx or .ifcxb', () => {
+  assert.deepEqual(checkParams('file.open', { kind: 'project' }), { kind: 'project' });
+  assert.throws(() => checkParams('file.open', { kind: 'image' }), /kind/);
+  assert.equal(notOfKind('C:/a/Plan.IFCX', 'project'), null);
+  assert.equal(notOfKind('b.ifcxb', 'project'), null);
+  assert.equal(notOfKind('c.png', undefined), null);
+  assert.equal(notOfKind('c.png', 'project'), 'file.open: kind is project, so path has to end in .ifcx or .ifcxb.');
 });
 
 test('file.export hands the drawing to the writer of the host, in the format of the path', async () => {
